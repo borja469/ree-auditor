@@ -65,7 +65,7 @@ export function OmieDescargasControlModule({
   const requiresSesion = selectedMode === "5608" || selectedMode === "5603";
   const requiresRange = selectedMode === "4121";
   const requiresOfficialReer = selectedMode === "9230";
-  const requiresProgramUnit = selectedMode === "5302" || selectedMode === "5608";
+  const requiresProgramUnit = selectedMode === "5302" || selectedMode === "5608" || selectedMode === "5219";
   const draftFecha = draft.fecha ?? "";
   const draftFechaDesde = draft.fechaDesde ?? "";
   const draftFechaHasta = draft.fechaHasta ?? "";
@@ -99,7 +99,7 @@ export function OmieDescargasControlModule({
     <div className="omie-layout omie-layout-c">
       <div className="omie-command-grid omie-download-command-grid">
         <div className="panel omie-control-panel">
-          <PanelTitle icon={<BarChart3 size={18} />} title="OMIE Descargas" subtitle="Control 5302 / 5608 / 5202 / 5603 / 4125 / 4121 / REER" />
+          <PanelTitle icon={<BarChart3 size={18} />} title="OMIE Descargas" subtitle="Control 5302 / 5608 / 5219 / 5202 / 5603 / 4125 / 4121 / REER" />
           <div className="omie-toolbar">
             <label className="filter-field">
               <span>Fecha desde</span>
@@ -125,6 +125,7 @@ export function OmieDescargasControlModule({
                 <option value="">Todos</option>
                 <option value="5302">5302</option>
                 <option value="5608">5608</option>
+                <option value="5219">5219</option>
                 <option value="5202">5202</option>
                 <option value="5603">5603</option>
                 <option value="4125">4125</option>
@@ -138,6 +139,7 @@ export function OmieDescargasControlModule({
                 <option value="">Todos</option>
                 <option value="PVD">PVD</option>
                 <option value="PHF">PHF</option>
+                <option value="INC">INC</option>
                 <option value="MD">MD</option>
                 <option value="MI">MI</option>
                 <option value="XBID">XBID</option>
@@ -175,6 +177,7 @@ export function OmieDescargasControlModule({
               <select disabled={loading} value={draft.codigoOmie} onChange={(event) => updateDraft({ codigoOmie: event.target.value as OmieDownloadCodigo })}>
                 <option value="5302">5302 - PVD</option>
                 <option value="5608">5608 - PHF</option>
+                <option value="5219">5219 - Incrementos IDA</option>
                 <option value="5202">5202 - Mercado Diario</option>
                 <option value="5603">5603 - Intradiario</option>
                 <option value="4125">4125 - XBID</option>
@@ -707,7 +710,7 @@ export function normalizeOmieDownloadRequest(draft: any) {
   }
 
   const codigoOmie = typeof draft.codigoOmie === "string" ? draft.codigoOmie.trim() : "";
-  if (!["5302", "5608", "5202", "5603", "4125", "4121", "9230"].includes(codigoOmie)) {
+  if (!["5302", "5608", "5219", "5202", "5603", "4125", "4121", "9230"].includes(codigoOmie)) {
     return null;
   }
 
@@ -753,7 +756,7 @@ export function normalizeOmieDownloadRequest(draft: any) {
     return null;
   }
 
-  return { codigoOmie: codigoOmie as OmieDownloadCodigo, fecha, uOfertante: codigoOmie === "5302" ? draft.uOfertante ?? "STROC01" : undefined } satisfies OmieDownloadExecuteRequest;
+  return { codigoOmie: codigoOmie as OmieDownloadCodigo, fecha, uOfertante: codigoOmie === "5302" || codigoOmie === "5219" ? draft.uOfertante ?? "STROC01" : undefined } satisfies OmieDownloadExecuteRequest;
 }
 
 export function getOmieDailyBulkDate(draft: any) {

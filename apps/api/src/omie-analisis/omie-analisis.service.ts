@@ -7,7 +7,8 @@ const STROM_UOFERTANTE = "STROC01";
 const STROM_VENTA_UOFERTANTE = "STRRE01";
 const STROM_AGENT = "STROM";
 const OMIE_TRANSACCIONES_CODIGO = "4121";
-const PERIODS_PER_DAY = 96;
+const STANDARD_PERIODS_PER_DAY = 96;
+const madridPeriodCountCache = new Map<string, number>();
 const QUARTER_HOUR_MWH_FACTOR = 0.25;
 const OMIE_IVA_RATE = 0.21;
 
@@ -228,7 +229,7 @@ export class OmieAnalisisService {
 
   async obtenerAnalisisMensual(year: number, month: number): Promise<OmieAnalisisMensualResponse> {
     const range = buildMonthRange(year, month);
-    const [priceRows, programRows, programDownloadRows, transactionRows] = await Promise.all([
+    const [priceRows, programRows, programDownloadRows, transactionRows, incrementRows] = await Promise.all([
       this.prisma.omiePrice.findMany({
         where: {
           OR: [
@@ -305,6 +306,10 @@ export class OmieAnalisisService {
           diaContrato: true,
           rawPayloadJson: true
         }
+      }),
+      this.prisma.omieIncremento.findMany({
+        where: { fechaPrograma: { gte: range.start, lt: range.end }, uOfertante: { in: [STROM_UOFERTANTE, STROM_VENTA_UOFERTANTE] } },
+        select: { fechaPrograma: true, uOfertante: true, periodo: true, inc1MWh: true, inc2MWh: true, inc3MWh: true }
       })
     ]);
 
@@ -313,11 +318,14 @@ export class OmieAnalisisService {
     const salePrograms = buildProgramMap(programRows.filter((row) => row.uOfertante === STROM_VENTA_UOFERTANTE), programDownloadRows.filter((row) => row.uOfertante === STROM_VENTA_UOFERTANTE));
     const xbidTransactions = buildXbidTransactionMap(transactionRows);
     const saleXbidTransactions = buildXbidTransactionMap(transactionRows, STROM_VENTA_UOFERTANTE);
+    const increments = new Map(incrementRows.map((row) => [`${formatDateOnly(row.fechaPrograma)}|${row.uOfertante}|${row.periodo}`, row]));
     const periodos: OmieAnalisisMensualPeriodo[] = [];
 
     for (const date of enumerateDates(range.start, range.end)) {
       const fecha = formatDateOnly(date);
-      for (let periodo = 1; periodo <= PERIODS_PER_DAY; periodo += 1) {
+      for (let periodo = 1; periodo <= madridPeriodCount(date); periodo += 1) {
+        const buyerIncrement = increments.get(`${fecha}|${STROM_UOFERTANTE}|${periodo}`);
+        const sellerIncrement = increments.get(`${fecha}|${STROM_VENTA_UOFERTANTE}|${periodo}`);
         const precioMd = prices.get(buildValueKey(fecha, periodo, "MD")) ?? null;
         const precioIda1 = prices.get(buildValueKey(fecha, periodo, "IDA1")) ?? null;
         const precioIda2 = prices.get(buildValueKey(fecha, periodo, "IDA2")) ?? null;
@@ -330,15 +338,15 @@ export class OmieAnalisisService {
         const programaVentaIda1 = salePrograms.get(buildValueKey(fecha, periodo, "IDA1")) ?? null;
         const programaVentaIda2 = salePrograms.get(buildValueKey(fecha, periodo, "IDA2")) ?? null;
         const programaVentaIda3 = salePrograms.get(buildValueKey(fecha, periodo, "IDA3")) ?? null;
-        const volVentaIda1 = diff(programaVentaIda1, programaVentaMd);
-        const volVentaIda2 = diff(programaVentaIda2, programaVentaIda1);
-        const volVentaIda3 = diff(programaVentaIda3, programaVentaIda2);
+        const volVentaIda1 = sellerIncrement ? negateIfPresent(decimalToNullableNumber(sellerIncrement.inc1MWh)) : diff(programaVentaIda1, programaVentaMd);
+        const volVentaIda2 = sellerIncrement ? negateIfPresent(decimalToNullableNumber(sellerIncrement.inc2MWh)) : diff(programaVentaIda2, programaVentaIda1);
+        const volVentaIda3 = sellerIncrement ? negateIfPresent(decimalToNullableNumber(sellerIncrement.inc3MWh)) : diff(programaVentaIda3, programaVentaIda2);
         const programaIda1 = programs.get(buildValueKey(fecha, periodo, "IDA1")) ?? null;
         const programaIda2 = programs.get(buildValueKey(fecha, periodo, "IDA2")) ?? null;
         const programaIda3 = programs.get(buildValueKey(fecha, periodo, "IDA3")) ?? null;
-        const volIda1 = diff(programaIda1, programaMd);
-        const volIda2 = diff(programaIda2, programaIda1);
-        const volIda3 = diff(programaIda3, programaIda2);
+        const volIda1 = buyerIncrement ? decimalToNullableNumber(buyerIncrement.inc1MWh) : diff(programaIda1, programaMd);
+        const volIda2 = buyerIncrement ? decimalToNullableNumber(buyerIncrement.inc2MWh) : diff(programaIda2, programaIda1);
+        const volIda3 = buyerIncrement ? decimalToNullableNumber(buyerIncrement.inc3MWh) : diff(programaIda3, programaIda2);
         const volXbid = xbid?.volXbid ?? null;
         const volVentaXbid = saleXbid?.volXbid ?? null;
         const precioVentaXbid = saleXbid?.precioXbid ?? null;
@@ -1096,7 +1104,7 @@ function buildProgramMap(rows: ProgramMapRow[], downloads: ProgramDownloadMapRow
       continue;
     }
     const fecha = formatDateOnly(download.fechaPrograma);
-    for (let periodo = 1; periodo <= PERIODS_PER_DAY; periodo += 1) {
+    for (let periodo = 1; periodo <= madridPeriodCount(download.fechaPrograma); periodo += 1) {
       const key = buildValueKey(fecha, periodo, "MD");
       if (!map.has(key)) {
         map.set(key, 0);
@@ -1183,7 +1191,7 @@ export function buildXbidTransactionMap(rows: TransactionMapRow[], uOfertante = 
     const sign = transactionSign(tipTrans);
     const transactionKey = buildTransactionDedupeKey(payload, fechaEntrega, periodo, tipTrans, qty, price);
 
-    if (!periodo || periodo < 1 || periodo > PERIODS_PER_DAY || qty === null || price === null || sign === null || !transactionKey || seenTransactions.has(transactionKey)) {
+    if (!periodo || periodo < 1 || periodo > madridPeriodCount(new Date(`${fechaEntrega}T00:00:00.000Z`)) || qty === null || price === null || sign === null || !transactionKey || seenTransactions.has(transactionKey)) {
       continue;
     }
 
@@ -1329,6 +1337,26 @@ function enumerateDates(start: Date, endExclusive: Date) {
     dates.push(current);
   }
   return dates;
+}
+
+export function madridPeriodCount(date: Date) {
+  const key = formatDateOnly(date);
+  const cached = madridPeriodCountCache.get(key);
+  if (cached !== undefined) return cached;
+  const noonUtc = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 12);
+  const offsetYesterday = madridUtcOffsetHours(new Date(noonUtc - 24 * 60 * 60 * 1000));
+  const offsetToday = madridUtcOffsetHours(new Date(noonUtc));
+  const count = STANDARD_PERIODS_PER_DAY + (offsetYesterday - offsetToday) * 4;
+  madridPeriodCountCache.set(key, count);
+  return count;
+}
+
+function madridUtcOffsetHours(date: Date) {
+  const part = new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Madrid", timeZoneName: "shortOffset" })
+    .formatToParts(date).find((item) => item.type === "timeZoneName")?.value;
+  const match = /^GMT([+-]\d{1,2})$/.exec(part ?? "");
+  if (!match) throw new Error(`No se pudo obtener el huso de Madrid para ${date.toISOString().slice(0, 10)}.`);
+  return Number(match[1]);
 }
 
 function decimalToNumber(value: Prisma.Decimal) {

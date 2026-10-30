@@ -446,7 +446,7 @@ export class PortfolioForecastService {
     const end = new Date(Date.UTC(last.year, last.month, 1));
     end.setUTCMonth(end.getUTCMonth() + 1);
 
-    const [programRows, priceRows, transactionRows, reerRows] = await Promise.all([
+    const [programRows, priceRows, transactionRows, reerRows, incrementRows] = await Promise.all([
       this.prisma.omiePrograma.findMany({
         where: {
           fechaPrograma: { gte: start, lt: end },
@@ -488,6 +488,10 @@ export class PortfolioForecastService {
           agente: "STROM"
         },
         select: { fecha: true, version: true, eopreerEur: true, sImp: true }
+      }),
+      this.prisma.omieIncremento.findMany({
+        where: { fechaPrograma: { gte: start, lt: end }, uOfertante: "STROC01" },
+        select: { fechaPrograma: true, periodo: true, inc1MWh: true, inc2MWh: true, inc3MWh: true }
       })
     ]);
 
@@ -511,6 +515,7 @@ export class PortfolioForecastService {
     }
 
     const xbid = buildPortfolioXbidTransactionMap(transactionRows);
+    const increments = new Map(incrementRows.map((row) => [`${formatDateOnly(row.fechaPrograma)}|${row.periodo}`, row]));
 
     const latestReerVersionByDate = new Map<string, number>();
     for (const row of reerRows) {
@@ -542,9 +547,10 @@ export class PortfolioForecastService {
       const programaIda1 = programs.get(buildOmiePortfolioKey(fecha, periodo, "IDA1")) ?? null;
       const programaIda2 = programs.get(buildOmiePortfolioKey(fecha, periodo, "IDA2")) ?? null;
       const programaIda3 = programs.get(buildOmiePortfolioKey(fecha, periodo, "IDA3")) ?? null;
-      const volIda1 = nullableDiff(programaIda1, programMd);
-      const volIda2 = nullableDiff(programaIda2, programaIda1);
-      const volIda3 = nullableDiff(programaIda3, programaIda2);
+      const increment = increments.get(`${fecha}|${periodo}`);
+      const volIda1 = increment ? decimalToNumber(increment.inc1MWh) : nullableDiff(programaIda1, programMd);
+      const volIda2 = increment ? decimalToNumber(increment.inc2MWh) : nullableDiff(programaIda2, programaIda1);
+      const volIda3 = increment ? decimalToNumber(increment.inc3MWh) : nullableDiff(programaIda3, programaIda2);
       const xbidValue = xbid.get(buildOmiePortfolioKey(fecha, periodo, "XBID"));
       const energyMwh = nullableSum([programMd, volIda1, volIda2, volIda3, xbidValue?.volXbid ?? null]);
       const amountEur = nullableSum([

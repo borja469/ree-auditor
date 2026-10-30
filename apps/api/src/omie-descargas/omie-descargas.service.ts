@@ -17,7 +17,7 @@ const MAX_CONTROL_ROWS = 500;
 export type OmieControlModulo = "Programas" | "Precios" | "Transacciones" | "REER Oficial";
 export type OmieControlOrigen = "programas" | "precios" | "transacciones" | "reer-oficial";
 export type OmieControlTipo = OmieTipoDocumento | OmieTipoPrecio | "TRANSACCIONES" | "REER_OFICIAL_9230";
-export type OmieControlCodigo = "5302" | "5608" | "5202" | "5603" | "4125" | "4121" | "9230";
+export type OmieControlCodigo = "5302" | "5608" | "5219" | "5202" | "5603" | "4125" | "4121" | "9230";
 
 export type OmieDownloadControlFilters = {
   fechaDesde?: string;
@@ -264,6 +264,10 @@ export class OmieDescargasService {
     }
     if (codigo === "5608") {
       const response = await this.omieProgramasService.sincronizarPhf(requireFecha(fecha), requireSesion(request.sesion), options, normalizeOmieEnergiaUnidad(request.uOfertante));
+      return this.buildExecutionResponse(response.message, response.download.id, response);
+    }
+    if (codigo === "5219") {
+      const response = await this.omieProgramasService.sincronizarIncrementos(requireFecha(fecha), options, normalizeOmieEnergiaUnidad(request.uOfertante));
       return this.buildExecutionResponse(response.message, response.download.id, response);
     }
     if (codigo === "5202") {
@@ -605,7 +609,15 @@ export function buildDailyBulkTasks(fecha: string): Array<{
         sesion,
         uOfertante,
         request: { codigoOmie: "5608" as const, fecha, sesion, uOfertante }
-      }))
+      })),
+      {
+        codigoOmie: "5219" as const,
+        modulo: "Programas" as const,
+        consulta: "Incrementos IDA",
+        sesion: null,
+        uOfertante,
+        request: { codigoOmie: "5219" as const, fecha, uOfertante }
+      }
     ]),
     {
       codigoOmie: "5202" as const,
@@ -718,6 +730,9 @@ function getProgramaTipo(filters: OmieDownloadControlFilters) {
   if (filters.tipoDocumento === OmieTipoDocumento.PHF || filters.codigoOmie === "5608") {
     return OmieTipoDocumento.PHF;
   }
+  if (filters.tipoDocumento === OmieTipoDocumento.INC || filters.codigoOmie === "5219") {
+    return OmieTipoDocumento.INC;
+  }
   return undefined;
 }
 
@@ -750,7 +765,7 @@ function serializeProgramaDownload(download: {
   createdAt: Date;
   updatedAt: Date;
 }): OmieDownloadControlRow {
-  const codigoOmie = download.tipoDocumento === OmieTipoDocumento.PVD ? "5302" : "5608";
+  const codigoOmie = download.tipoDocumento === OmieTipoDocumento.PVD ? "5302" : download.tipoDocumento === OmieTipoDocumento.INC ? "5219" : "5608";
   const fechaPrograma = formatDateOnly(download.fechaPrograma);
   return {
     id: download.id,
@@ -761,7 +776,7 @@ function serializeProgramaDownload(download: {
     descripcion:
       download.tipoDocumento === OmieTipoDocumento.PVD
         ? "Energias PVD por unidad ofertante"
-        : "Programa Horario Final de la Casacion Intradiaria",
+        : download.tipoDocumento === OmieTipoDocumento.INC ? "Incrementos de las subastas intradiarias" : "Programa Horario Final de la Casacion Intradiaria",
     tipoDocumento: download.tipoDocumento,
     fechaPrograma,
     fechaHasta: null,
@@ -777,7 +792,9 @@ function serializeProgramaDownload(download: {
     parametrosUtilizados:
       download.tipoDocumento === OmieTipoDocumento.PVD
         ? { UOfertante: download.uOfertante, FechaPrograma: fechaPrograma, UMedida: OMIE_ENERGIA_UMEDIDA }
-        : { UOfertante: download.uOfertante, Fecha: fechaPrograma, Sesion: download.sesion, UMedida: OMIE_ENERGIA_UMEDIDA },
+        : download.tipoDocumento === OmieTipoDocumento.INC
+          ? { UOfertante: download.uOfertante, Fecha: fechaPrograma, UMedida: "P" }
+          : { UOfertante: download.uOfertante, Fecha: fechaPrograma, Sesion: download.sesion, UMedida: OMIE_ENERGIA_UMEDIDA },
     tiempoEjecucionMs: estimateExecutionTime(download.createdAt, download.updatedAt),
     rawXmlDisponible: false,
     rawJsonDisponible: true,
@@ -1026,7 +1043,7 @@ function buildRequestFromRow(row: OmieDownloadControlRow): OmieDownloadExecuteRe
 }
 
 function codigoToModulo(codigo: OmieControlCodigo): OmieControlModulo {
-  if (codigo === "5302" || codigo === "5608") {
+  if (codigo === "5302" || codigo === "5608" || codigo === "5219") {
     return "Programas";
   }
   if (codigo === "5202" || codigo === "5603" || codigo === "4125") {
@@ -1042,7 +1059,7 @@ function codigoToModulo(codigo: OmieControlCodigo): OmieControlModulo {
 }
 
 function tipoToModulo(tipo: OmieControlTipo): OmieControlModulo {
-  if (tipo === OmieTipoDocumento.PVD || tipo === OmieTipoDocumento.PHF) {
+  if (tipo === OmieTipoDocumento.PVD || tipo === OmieTipoDocumento.PHF || tipo === OmieTipoDocumento.INC) {
     return "Programas";
   }
   if (tipo === OmieTipoPrecio.MD || tipo === OmieTipoPrecio.MI || tipo === OmieTipoPrecio.XBID) {
@@ -1058,10 +1075,10 @@ function tipoToModulo(tipo: OmieControlTipo): OmieControlModulo {
 }
 
 function parseCodigo(value: string) {
-  if (value === "5302" || value === "5608" || value === "5202" || value === "5603" || value === "4125" || value === "4121" || value === OMIE_REER_OFFICIAL_CODIGO) {
+  if (value === "5302" || value === "5608" || value === "5219" || value === "5202" || value === "5603" || value === "4125" || value === "4121" || value === OMIE_REER_OFFICIAL_CODIGO) {
     return value;
   }
-  throw new BadRequestException("codigoOmie debe ser 5302, 5608, 5202, 5603, 4125, 4121 o 9230.");
+  throw new BadRequestException("codigoOmie debe ser 5302, 5608, 5219, 5202, 5603, 4125, 4121 o 9230.");
 }
 
 function requireFecha(value: string | undefined) {

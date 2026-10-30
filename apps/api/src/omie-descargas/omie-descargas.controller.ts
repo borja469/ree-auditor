@@ -183,10 +183,10 @@ function parseCodigo(value: string | undefined): OmieControlCodigo | undefined {
 
 function parseRequiredCodigo(value: string | undefined): OmieControlCodigo {
   const normalized = value?.trim();
-  if (normalized === "5302" || normalized === "5608" || normalized === "5202" || normalized === "5603" || normalized === "4125" || normalized === "4121" || normalized === "9230") {
+  if (normalized === "5302" || normalized === "5608" || normalized === "5219" || normalized === "5202" || normalized === "5603" || normalized === "4125" || normalized === "4121" || normalized === "9230") {
     return normalized;
   }
-  throw new BadRequestException("codigoOmie debe ser 5302, 5608, 5202, 5603, 4125, 4121 o 9230.");
+  throw new BadRequestException("codigoOmie debe ser 5302, 5608, 5219, 5202, 5603, 4125, 4121 o 9230.");
 }
 
 function parseTipoDocumento(value: string | undefined): OmieControlTipo | undefined {
@@ -197,13 +197,14 @@ function parseTipoDocumento(value: string | undefined): OmieControlTipo | undefi
   if (
     normalized !== OmieTipoDocumento.PVD &&
     normalized !== OmieTipoDocumento.PHF &&
+    normalized !== OmieTipoDocumento.INC &&
     normalized !== OmieTipoPrecio.MD &&
     normalized !== OmieTipoPrecio.MI &&
     normalized !== OmieTipoPrecio.XBID &&
     normalized !== "TRANSACCIONES" &&
     normalized !== "REER_OFICIAL_9230"
   ) {
-    throw new BadRequestException("tipoDocumento debe ser PVD, PHF, MD, MI, XBID, TRANSACCIONES o REER_OFICIAL_9230.");
+    throw new BadRequestException("tipoDocumento debe ser PVD, PHF, INC, MD, MI, XBID, TRANSACCIONES o REER_OFICIAL_9230.");
   }
   return normalized as OmieControlTipo;
 }

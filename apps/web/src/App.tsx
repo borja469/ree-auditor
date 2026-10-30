@@ -269,6 +269,7 @@ const OMIE_DOWNLOAD_QUERIES: Array<{
 }> = [
   { modulo: "Programas", consulta: "PVD", codigoOmie: "5302", requiereSesion: false, requiereRango: false },
   { modulo: "Programas", consulta: "PHF", codigoOmie: "5608", requiereSesion: true, requiereRango: false },
+  { modulo: "Programas", consulta: "Incrementos IDA", codigoOmie: "5219", requiereSesion: false, requiereRango: false },
   { modulo: "Precios", consulta: "Mercado Diario", codigoOmie: "5202", requiereSesion: false, requiereRango: false },
   { modulo: "Precios", consulta: "Intradiario", codigoOmie: "5603", requiereSesion: true, requiereRango: false },
   { modulo: "Precios", consulta: "XBID", codigoOmie: "4125", requiereSesion: false, requiereRango: false },

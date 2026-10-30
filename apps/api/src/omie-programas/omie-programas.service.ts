@@ -105,6 +105,45 @@ export class OmieProgramasService {
     });
   }
 
+  async sincronizarIncrementos(fecha: string, options: SyncOptions = {}, uOfertante: OmieEnergiaUnidad = OMIE_ENERGIA_STROM_UOFERTANTE) {
+    const key: DownloadKey = { tipoDocumento: OmieTipoDocumento.INC, fechaPrograma: parseDateOnly(fecha), sesion: null, version: DEFAULT_VERSION, uOfertante };
+    const existing = await this.findLatestDownload(key, OmieDownloadEstado.PROCESADO);
+    if (existing && !options.force) {
+      return { message: "Ya existe descarga procesada", download: serializeDownload(existing) };
+    }
+    const download = await this.prepareDownload(key);
+    try {
+      // 5219 devuelve potencia (MW). Los incrementos en energia se redondean en origen.
+      const result = await this.omieSiom2ClientService.ejecutarConsultaEncolumnada("5219", {
+        UOfertante: uOfertante, Fecha: fecha, UMedida: "P"
+      });
+      const incrementos = mapIncrementos(result);
+      const fechaDescarga = new Date();
+      const processed = await this.prisma.$transaction(async (tx) => {
+        await tx.omieIncremento.deleteMany({ where: { fechaPrograma: key.fechaPrograma, uOfertante } });
+        if (incrementos.length) {
+          await tx.omieIncremento.createMany({ data: incrementos.map((row) => ({
+            fechaPrograma: key.fechaPrograma, uOfertante, periodo: row.periodo,
+            inc1MWh: row.inc1MWh === null ? null : new Prisma.Decimal(row.inc1MWh.toFixed(6)),
+            inc2MWh: row.inc2MWh === null ? null : new Prisma.Decimal(row.inc2MWh.toFixed(6)),
+            inc3MWh: row.inc3MWh === null ? null : new Prisma.Decimal(row.inc3MWh.toFixed(6)),
+            downloadId: download.id
+          })) });
+        }
+        return tx.omieDownload.update({ where: { id: download.id }, data: {
+          estado: OmieDownloadEstado.PROCESADO, registros: incrementos.length,
+          hashContenido: createHash("sha256").update(result.xml || JSON.stringify(result.filas ?? [])).digest("hex"),
+          nombreFichero: buildNombreFichero(key), mensajeError: null, fechaDescarga
+        } });
+      });
+      return { message: "Descarga procesada", download: serializeDownload(processed) };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await this.prisma.omieDownload.update({ where: { id: download.id }, data: { estado: OmieDownloadEstado.ERROR, mensajeError: message.slice(0, 4000) } });
+      throw new BadGatewayException(message || "Error sincronizando incrementos OMIE.");
+    }
+  }
+
   async obtenerProgramaMercadoDiario(fecha: string, uOfertante: OmieEnergiaUnidad = OMIE_ENERGIA_STROM_UOFERTANTE): Promise<OmieProgramaResponse> {
     return this.obtenerPrograma({
       tipoDocumento: OmieTipoDocumento.PVD,
@@ -436,6 +475,17 @@ function mapProgramPeriodos(fecha: string, result: OmieConsultaEncolumnadaResult
       };
     })
     .sort((left, right) => left.periodo - right.periodo);
+}
+
+export function mapIncrementos(result: OmieConsultaEncolumnadaResult) {
+  return (result.filas ?? []).map((fila, index) => {
+    const periodo = parsePeriodo(readRequiredCell(fila, ["Periodo"], index));
+    const parseInc = (name: string) => {
+      const value = readOptionalCell(fila, [name]);
+      return value === undefined ? null : roundEnergy(parseEnergy(value) * 0.25);
+    };
+    return { periodo, inc1MWh: parseInc("Inc1"), inc2MWh: parseInc("Inc2"), inc3MWh: parseInc("Inc3") };
+  });
 }
 
 function readRequiredCell(fila: OmieConsultaEncolumnadaFila, aliases: string[], rowIndex: number) {

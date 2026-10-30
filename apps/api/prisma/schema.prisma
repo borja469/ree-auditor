@@ -50,6 +50,7 @@ enum ReeKFactorFileType {
 enum OmieTipoDocumento {
   PVD
   PHF
+  INC
 }
 
 enum OmieDownloadEstado {
@@ -601,6 +602,7 @@ model OmieDownload {
   createdAt      DateTime            @default(now()) @map("created_at")
   updatedAt      DateTime            @updatedAt @map("updated_at")
   programas      OmiePrograma[]
+  incrementos    OmieIncremento[]
 
   @@unique([tipoDocumento, fechaPrograma, sesion, version, uOfertante])
   @@index([fechaPrograma])
@@ -933,6 +935,24 @@ model PricingMeffPrice {
   @@index([entrega])
   @@index([multiplicador])
   @@map("pricing_meff_prices")
+}
+
+model OmieIncremento {
+  id             String        @id @default(uuid()) @db.Uuid
+  fechaPrograma  DateTime      @map("fecha_programa") @db.Date
+  uOfertante     String        @map("u_ofertante")
+  periodo        Int
+  inc1MWh        Decimal?      @map("inc1_mwh") @db.Decimal(20, 6)
+  inc2MWh        Decimal?      @map("inc2_mwh") @db.Decimal(20, 6)
+  inc3MWh        Decimal?      @map("inc3_mwh") @db.Decimal(20, 6)
+  downloadId     String        @map("download_id") @db.Uuid
+  download       OmieDownload  @relation(fields: [downloadId], references: [id], onDelete: Cascade)
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  @@unique([fechaPrograma, uOfertante, periodo])
+  @@index([downloadId])
+  @@map("omie_incrementos")
 }
 
 model GasMibgasPrice {

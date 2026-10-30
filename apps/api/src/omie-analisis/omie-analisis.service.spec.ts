@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildXbidTransactionMap, OmieAnalisisService, type TransactionMapRow } from "./omie-analisis.service";
+import { buildXbidTransactionMap, madridPeriodCount, OmieAnalisisService, type TransactionMapRow } from "./omie-analisis.service";
 import { buildXbidTransactionMap as buildAnnualXbidMap } from "../annual-report/annual-report.service";
 import { buildPortfolioXbidTransactionMap } from "../mir/portfolio-forecast.service";
 
@@ -15,6 +15,7 @@ void describe("omie analisis mensual", () => {
       ] },
       omieDownload: { findMany: async () => [] },
       omieTransactionStaging: { findMany: async () => [] },
+      omieIncremento: { findMany: async () => [] },
       omieLiquidationInvoice: { findMany: async () => [] },
       omieReerOfficialAnnotation: { findMany: async () => [] }
     };
@@ -82,6 +83,7 @@ void describe("omie analisis mensual", () => {
       omiePrograma: { findMany: async () => [] },
       omieDownload: { findMany: async () => [] },
       omieTransactionStaging: { findMany: async () => trades },
+      omieIncremento: { findMany: async () => [] },
       omieLiquidationInvoice: { findMany: async () => [] },
       omieReerOfficialAnnotation: { findMany: async () => [] }
     };
@@ -130,6 +132,53 @@ void describe("omie analisis mensual", () => {
     assert.equal(value?.importeEur, 10);
     assert.equal(value?.compraEur, 30);
     assert.equal(value?.ventaEur, 20);
+  });
+  void it("usa Inc2 oficial y cuenta el continuo una sola vez aunque PHF02 ya lo incluya", async () => {
+    const date = new Date("2026-10-29T00:00:00.000Z");
+    const decimal = (value: number) => ({ toString: () => String(value) });
+    const program = (tipoPrograma: "PVD" | "PHF", sesion: string | null, energia: number) => ({
+      tipoPrograma, uOfertante: "STROC01", fechaPrograma: date, sesion, periodo: 1, energiaMWh: decimal(energia)
+    });
+    const prisma = {
+      omiePrice: { findMany: async () => [] },
+      omiePrograma: { findMany: async () => [program("PVD", null, 10), program("PHF", "01", -10), program("PHF", "02", -25.9), program("PHF", "03", -25.9)] },
+      omieDownload: { findMany: async () => [] },
+      omieTransactionStaging: { findMany: async () => [{ diaContrato: date, rawPayloadJson: {
+        agent: "STROM", unit: "STROC01", idtrans: "29-buy", fentrega: "2026-10-29", periodo: "1", tipTrans: "Bid", qty: "24.4", prc: "50"
+      } }] },
+      omieIncremento: { findMany: async () => [{ fechaPrograma: date, uOfertante: "STROC01", periodo: 1, inc1MWh: decimal(0), inc2MWh: decimal(9.8), inc3MWh: decimal(0) }] }
+    };
+    const analysis = await new OmieAnalisisService(prisma as never).obtenerAnalisisMensual(2026, 10);
+    const row = analysis.periodos.find((item) => item.clave === "2026102901");
+    assert.equal(row?.programaIda2, 25.9);
+    assert.equal(row?.volIda2, 9.8);
+    assert.equal(row?.volXbid, 6.1);
+    assert.equal(analysis.kpis.volumenTotal, 15.9);
+  });
+
+  void it("recorre 92, 96 o 100 cuartos segun el cambio horario de Madrid", () => {
+    assert.equal(madridPeriodCount(new Date("2026-03-29T00:00:00.000Z")), 92);
+    assert.equal(madridPeriodCount(new Date("2026-10-28T00:00:00.000Z")), 96);
+    assert.equal(madridPeriodCount(new Date("2026-10-25T00:00:00.000Z")), 100);
+    const trade = transaction({ idtrans: "fall-100", qty: "1" });
+    (trade.rawPayloadJson as Record<string, unknown>).fentrega = "2026-10-25";
+    (trade.rawPayloadJson as Record<string, unknown>).periodo = "100";
+    assert.equal(buildXbidTransactionMap([trade]).get("2026-10-25|100|XBID")?.volXbid, 0.25);
+  });
+
+  void it("incluye el programa MD del periodo 100 en el analisis de octubre", async () => {
+    const date = new Date("2026-10-25T00:00:00.000Z");
+    const prisma = {
+      omiePrice: { findMany: async () => [{ tipoPrecio: "MD", fechaPrograma: date, sesion: null, periodo: 100, precioEurMWh: { toString: () => "225" } }] },
+      omiePrograma: { findMany: async () => [{ tipoPrograma: "PVD", uOfertante: "STROC01", fechaPrograma: date, sesion: null, periodo: 100, energiaMWh: { toString: () => "0.975" } }] },
+      omieDownload: { findMany: async () => [] },
+      omieTransactionStaging: { findMany: async () => [] },
+      omieIncremento: { findMany: async () => [] }
+    };
+    const result = await new OmieAnalisisService(prisma as never).obtenerAnalisisMensual(2026, 10);
+    assert.equal(result.totalFilas, 2980);
+    assert.equal(result.periodos.find((row) => row.clave === "20261025100")?.programaMd, 0.975);
+    assert.equal(result.kpis.energiaTotal, 0.975);
   });
 });
 

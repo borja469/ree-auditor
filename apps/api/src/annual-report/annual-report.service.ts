@@ -195,7 +195,7 @@ export class AnnualReportService {
   async report(year: number): Promise<AnnualReportResponse> {
     validateYear(year);
     const range = buildYearRange(year);
-    const [availableYears, medperRows, reganecuRows, programRows, priceRows, transactionRows, retributionRows, reerOfficialRows, seieRows, hedgeResults] = await Promise.all([
+    const [availableYears, medperRows, reganecuRows, programRows, priceRows, transactionRows, retributionRows, reerOfficialRows, seieRows, hedgeResults, incrementRows] = await Promise.all([
       this.availableYears(),
       this.loadMedperRows(range.start, range.end),
       this.loadReganecuRows(range.start, range.end),
@@ -205,13 +205,15 @@ export class AnnualReportService {
       this.loadRetributionPrices(year),
       this.loadReerOfficialRows(range.start, range.end),
       this.loadSeieRows(range.start, range.end),
-      this.pricingHedgesService.monthlyTotalResults(year)
+      this.pricingHedgesService.monthlyTotalResults(year),
+      this.prisma.omieIncremento.findMany({ where: { fechaPrograma: { gte: range.start, lt: range.end }, uOfertante: STROM_UOFERTANTE } })
     ]);
 
     const versions = selectVersions(medperRows, reganecuRows);
     const medper = aggregateMedperBySelectedVersion(medperRows, versions);
     const reganecu = aggregateReganecuBySelectedVersion(reganecuRows, versions);
-    const omie = aggregateOmie(loadOmieProgramMap(programRows), loadOmiePriceMap(priceRows), buildXbidTransactionMap(transactionRows));
+    const increments = new Map(incrementRows.map((row) => [`${formatDateOnly(row.fechaPrograma)}|${row.periodo}`, row]));
+    const omie = aggregateOmie(loadOmieProgramMap(programRows), loadOmiePriceMap(priceRows), buildXbidTransactionMap(transactionRows), increments);
     const retributions = aggregateRetributionPrices(retributionRows);
     const reerOfficial = aggregateReerOfficialByMonth(reerOfficialRows);
     const monthValues = MONTHS.map((month) => buildMonthValues(month, versions, medper.get(month), reganecu.get(month), omie.get(month), retributions.get(month), reerOfficial.get(month), hedgeResults.get(month) ?? null));
@@ -634,7 +636,7 @@ function loadOmiePriceMap(rows: OmiePriceAnnualRow[]) {
   return map;
 }
 
-function aggregateOmie(programs: Map<string, number>, prices: Map<string, number>, xbid: Map<string, { volXbid: number | null; importeEur: number | null }>) {
+function aggregateOmie(programs: Map<string, number>, prices: Map<string, number>, xbid: Map<string, { volXbid: number | null; importeEur: number | null }>, increments: Map<string, { inc1MWh: Prisma.Decimal | null; inc2MWh: Prisma.Decimal | null; inc3MWh: Prisma.Decimal | null }>) {
   const map = new Map<number, { programaMwh: number | null; importeOmieEur: number | null }>();
   for (const [key, programaMd] of programs) {
     if (!key.endsWith("|MD")) {
@@ -646,9 +648,10 @@ function aggregateOmie(programs: Map<string, number>, prices: Map<string, number
     const programaIda1 = programs.get(buildOmieKey(fecha, periodo, "IDA1")) ?? null;
     const programaIda2 = programs.get(buildOmieKey(fecha, periodo, "IDA2")) ?? null;
     const programaIda3 = programs.get(buildOmieKey(fecha, periodo, "IDA3")) ?? null;
-    const volIda1 = diff(programaIda1, programaMd);
-    const volIda2 = diff(programaIda2, programaIda1);
-    const volIda3 = diff(programaIda3, programaIda2);
+    const increment = increments.get(`${fecha}|${periodo}`);
+    const volIda1 = increment ? increment.inc1MWh === null ? null : decimalToNumber(increment.inc1MWh) : diff(programaIda1, programaMd);
+    const volIda2 = increment ? increment.inc2MWh === null ? null : decimalToNumber(increment.inc2MWh) : diff(programaIda2, programaIda1);
+    const volIda3 = increment ? increment.inc3MWh === null ? null : decimalToNumber(increment.inc3MWh) : diff(programaIda3, programaIda2);
     const xbidValue = xbid.get(buildOmieKey(fecha, periodo, "XBID"));
     const energiaTotal = nullableSum([programaMd, volIda1, volIda2, volIda3, xbidValue?.volXbid ?? null]);
     const costeTotal = nullableSum([
