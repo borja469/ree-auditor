@@ -1,9 +1,11 @@
 import { BadGatewayException, BadRequestException, Injectable, Logger } from "@nestjs/common";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "crypto";
+import { appendFileSync } from "fs";
 import { PrismaService } from "../prisma/prisma.service";
 
 const DEFAULT_BASE_URL = "https://api.opcionenergia.gisce.cloud";
 const DEFAULT_TIMEOUT_MS = 60000;
+const GISCE_RETRY_DELAYS_MS = [750, 1500];
 const TOKEN_EXPIRY_MARGIN_MS = 3 * 60 * 1000;
 const GISCE_INVOICE_PAGE_LIMIT = 80;
 const GISCE_INVOICE_TYPES = ["out_invoice", "out_refund"] as const;
@@ -82,6 +84,8 @@ export class GisceClientService {
   private readonly logger = new Logger(GisceClientService.name);
   private cachedToken: CachedToken | null = null;
   private tokenRequest: Promise<CachedToken> | null = null;
+  private diagnosticRequestId = 0;
+  private diagnosticFileErrorLogged = false;
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -347,16 +351,16 @@ export class GisceClientService {
   private async enrichInvoices(invoices: GisceInvoiceItem[]) {
     if (invoices.length === 0) return invoices;
     const [cups, polissas, tariffs, lines] = await Promise.all([
-      this.fetchByIds<GisceNamedItem>("/GiscedataCupsPs", idsFrom(invoices.map((invoice) => gisceMany2oneId(invoice.cups_id)))),
-      this.fetchByIds<GisceNamedItem>("/GiscedataPolissa", idsFrom(invoices.map((invoice) => gisceMany2oneId(invoice.polissa_id)))),
-      this.fetchByIds<GisceNamedItem>("/GiscedataPolissaTarifa", idsFrom(invoices.map((invoice) => gisceMany2oneId(invoice.tarifa_acces_id)))),
+      this.fetchByIds<GisceNamedItem>("/GiscedataCupsPs", idsMissingName(invoices.map((invoice) => invoice.cups_id))),
+      this.fetchByIds<GisceNamedItem>("/GiscedataPolissa", idsMissingName(invoices.map((invoice) => invoice.polissa_id))),
+      this.fetchByIds<GisceNamedItem>("/GiscedataPolissaTarifa", idsMissingName(invoices.map((invoice) => invoice.tarifa_acces_id))),
       this.fetchByIds<GisceInvoiceLineItem>("/AccountInvoiceLine", idsFrom(invoices.flatMap((invoice) => invoiceLineIds(invoice.invoice_line))))
     ]);
     const cupsById = mapById(cups);
     const polissaById = mapById(polissas);
     const tariffById = mapById(tariffs);
     const lineById = mapById(lines);
-    const accounts = await this.fetchByIds<GisceNamedItem>("/AccountAccount", idsFrom(lines.map((line) => gisceMany2oneId(line.account_id))));
+    const accounts = await this.fetchByIds<GisceNamedItem>("/AccountAccount", idsMissingName(lines.map((line) => line.account_id)));
     const accountById = mapById(accounts);
 
     return invoices.map((invoice) => ({
@@ -418,26 +422,68 @@ export class GisceClientService {
 
   private async requestJson<T>(path: string, options: { method: "GET" | "POST"; headers: Record<string, string> }): Promise<T> {
     const config = await this.readConfig();
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), Math.max(config.timeoutMs, 1000));
+    const diagnosticEnabled = process.env.GISCE_DIAGNOSTIC_LOG === "1" || Boolean(process.env.GISCE_DIAGNOSTIC_LOG_PATH?.trim());
+    const requestId = diagnosticEnabled ? ++this.diagnosticRequestId : 0;
+    const requestLabel = diagnosticEnabled ? gisceDiagnosticRequestLabel(path, options.method) : "";
+    for (let attempt = 0; ; attempt += 1) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), Math.max(config.timeoutMs, 1000));
+      const started = Date.now();
+      let httpStatus: number | null = null;
+      if (diagnosticEnabled) this.writeDiagnostic(`GISCE_DIAG id=${requestId} attempt=${attempt + 1} event=start ${requestLabel} timeoutMs=${config.timeoutMs}`);
+      try {
+        const response = await fetch(buildUrl(config.baseUrl, path), {
+          method: options.method,
+          signal: controller.signal,
+          headers: options.headers
+        });
+        httpStatus = response.status;
+        const text = await response.text();
+        if (!response.ok) {
+          if (options.method === "GET" && [502, 503, 504].includes(response.status) && attempt < GISCE_RETRY_DELAYS_MS.length) {
+            if (diagnosticEnabled) this.writeDiagnostic(`GISCE_DIAG id=${requestId} attempt=${attempt + 1} event=end ${requestLabel} result=HTTP_${response.status} durationMs=${Date.now() - started}`, true);
+            this.logger.warn(`GISCE HTTP ${response.status}; reintentando solicitud GET (${attempt + 1}/${GISCE_RETRY_DELAYS_MS.length}).`);
+            await new Promise((resolve) => setTimeout(resolve, GISCE_RETRY_DELAYS_MS[attempt]));
+            continue;
+          }
+          throw new GisceHttpError(safeHttpMessage(response.status, text), response.status);
+        }
+        const payload = (text ? JSON.parse(text) : {}) as T;
+        if (diagnosticEnabled) this.writeDiagnostic(`GISCE_DIAG id=${requestId} attempt=${attempt + 1} event=end ${requestLabel} result=OK status=${response.status} durationMs=${Date.now() - started} bodyChars=${text.length}`);
+        return payload;
+      } catch (error) {
+        if (diagnosticEnabled) {
+          const result = error instanceof DOMException && error.name === "AbortError"
+            ? "TIMEOUT"
+            : error instanceof GisceHttpError
+              ? `HTTP_${error.statusCode}`
+              : error instanceof SyntaxError
+                ? "INVALID_JSON"
+                : "NETWORK_ERROR";
+          this.writeDiagnostic(`GISCE_DIAG id=${requestId} attempt=${attempt + 1} event=end ${requestLabel} result=${result} status=${httpStatus ?? "none"} durationMs=${Date.now() - started}`, true);
+        }
+        if (error instanceof DOMException && error.name === "AbortError") {
+          throw new BadGatewayException("Tiempo de espera agotado conectando con GISCE.");
+        }
+        throw error;
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+  }
+
+  private writeDiagnostic(message: string, warning = false) {
+    if (warning) this.logger.warn(message);
+    else this.logger.log(message);
+    const path = process.env.GISCE_DIAGNOSTIC_LOG_PATH?.trim();
+    if (!path) return;
     try {
-      const response = await fetch(buildUrl(config.baseUrl, path), {
-        method: options.method,
-        signal: controller.signal,
-        headers: options.headers
-      });
-      const text = await response.text();
-      if (!response.ok) {
-        throw new GisceHttpError(safeHttpMessage(response.status, text), response.status);
+      appendFileSync(path, `${new Date().toISOString()} ${message}\n`, "utf8");
+    } catch {
+      if (!this.diagnosticFileErrorLogged) {
+        this.diagnosticFileErrorLogged = true;
+        this.logger.warn("No se pudo escribir el archivo de diagnostico GISCE. Comprueba la ruta y los permisos del servicio.");
       }
-      return (text ? JSON.parse(text) : {}) as T;
-    } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
-        throw new BadGatewayException("Tiempo de espera agotado conectando con GISCE.");
-      }
-      throw error;
-    } finally {
-      clearTimeout(timeout);
     }
   }
 
@@ -659,6 +705,10 @@ function idsFrom(values: Array<number | null>) {
   return [...new Set(values.filter((value): value is number => value !== null))];
 }
 
+function idsMissingName(values: Array<GisceMany2One | undefined>) {
+  return idsFrom(values.filter((value) => !(value && typeof value === "object" && typeof value.name === "string" && value.name.trim())).map(gisceMany2oneId));
+}
+
 function chunks<T>(values: T[], size: number) {
   const output: T[][] = [];
   for (let index = 0; index < values.length; index += size) {
@@ -704,9 +754,20 @@ function buildUrl(baseUrl: string, pathOrUrl: string) {
   return /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : `${baseUrl}/${pathOrUrl.replace(/^\/+/, "")}`;
 }
 
+function gisceDiagnosticRequestLabel(path: string, method: string) {
+  const [endpoint, query] = path.split("?", 2);
+  const params = new URLSearchParams(query ?? "");
+  const offset = params.get("offset");
+  const limit = params.get("limit");
+  return `method=${method} endpoint=${endpoint} offset=${offset ?? "none"} limit=${limit ?? "none"}`;
+}
+
 function safeHttpMessage(status: number, text: string) {
   if (isAuthStatus(status)) {
     return `GISCE authentication failed: HTTP ${status}`;
+  }
+  if (/<(?:!doctype|html|head|body)\b/i.test(text)) {
+    return `Error GISCE ${status}: respuesta HTML del servidor de GISCE.`;
   }
   const extracted = extractError(text);
   return extracted ? `Error GISCE ${status}: ${extracted}` : `Error GISCE ${status}.`;
