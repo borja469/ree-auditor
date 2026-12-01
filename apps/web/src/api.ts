@@ -999,6 +999,25 @@ export type OmieDailyBulkDownloadResponse = {
   resultados: OmieDailyBulkDownloadItem[];
 };
 
+export type OmieBatchJob = {
+  id: string;
+  environment: "TEST" | "PROD";
+  kind: "DAY" | "AUTOMATION";
+  request: { fecha: string; force: boolean } | { session: string; daysBack: number; dates: string[] };
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "COMPLETED_WITH_ERRORS" | "INTERRUPTED";
+  total: number;
+  completed: number;
+  current: string | null;
+  results: Array<{ fecha: string; item: OmieDailyBulkDownloadItem }>;
+  summary: OmieDailyBulkDownloadResponse | OmieAutomationRunResponse | null;
+  error: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+};
+
+export type OmieBatchJobListItem = Omit<OmieBatchJob, "request" | "results" | "summary">;
+
 export type OmieAutomationConfig = {
   active: boolean;
   daysBack: number;
@@ -4296,18 +4315,30 @@ export async function executeOmieDescarga(request: OmieDownloadExecuteRequest, f
   );
 }
 
-export async function executeOmieDescargaDiaria(fecha: string, force = false): Promise<OmieDailyBulkDownloadResponse> {
+export async function executeOmieDescargaDiaria(fecha: string, force = false): Promise<OmieBatchJob> {
   return sendJson(
     `/omie/descargas/ejecutar-dia${force ? "?force=true" : ""}`,
     "POST",
     force ? "Redescargando día OMIE" : "Descargando día OMIE",
-    REQUEST_TIMEOUT_MS * 20,
+    REQUEST_TIMEOUT_MS,
     { fecha }
   );
 }
 
 export async function getOmieAutomationConfig(): Promise<OmieAutomationConfig> {
   return getJson(`/omie/descargas/automatizacion`);
+}
+
+export async function getOmieBatchJob(id: string): Promise<OmieBatchJob> {
+  return getJson(`/omie/descargas/jobs/${encodeURIComponent(id)}`, true);
+}
+
+export async function getLatestOmieBatchJob(): Promise<OmieBatchJob | null> {
+  return getJson(`/omie/descargas/jobs/latest`, true);
+}
+
+export async function getOmieBatchJobs(): Promise<OmieBatchJobListItem[]> {
+  return getJson(`/omie/descargas/jobs`, true);
 }
 
 export async function getOmieEnvironment(): Promise<OmieEnvironmentStatus> {
@@ -4365,8 +4396,8 @@ export async function saveOmieAutomationConfig(config: Partial<OmieAutomationCon
   return sendJson(`/omie/descargas/automatizacion`, "PUT", "Guardando automatismo OMIE", REQUEST_TIMEOUT_MS, config);
 }
 
-export async function executeOmieAutomation(daysBack: number): Promise<OmieAutomationRunResponse> {
-  return sendJson(`/omie/descargas/automatizacion/ejecutar`, "POST", "Ejecutando automatismo OMIE", REQUEST_TIMEOUT_MS * 20, {
+export async function executeOmieAutomation(daysBack: number): Promise<OmieBatchJob> {
+  return sendJson(`/omie/descargas/automatizacion/ejecutar`, "POST", "Encolando automatismo OMIE", REQUEST_TIMEOUT_MS, {
     session: "00:00",
     daysBack
   });

@@ -1,9 +1,10 @@
-import { ConflictException, Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { ConflictException, Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from "@nestjs/common";
 import { OmieDescargasService } from "./omie-descargas.service";
 import type { OmieDownloadExecuteRequest } from "./omie-descargas.service";
 import { OmieDeferredDownloadService } from "./omie-deferred-download.service";
 import { OmieEnvironmentService } from "../omie-siom2/omie-environment.service";
 import { OmieExclusionDeferredError } from "../omie-siom2/omie-exclusion.service";
+import { OmieBatchJobService } from "./omie-batch-job.service";
 
 const SCHEDULER_INTERVAL_MS = 60_000;
 
@@ -14,7 +15,7 @@ export class OmieDescargasSchedulerService implements OnModuleInit, OnModuleDest
   private running = false;
 
   constructor(private readonly omieDescargasService: OmieDescargasService, private readonly environment: OmieEnvironmentService,
-    private readonly deferred: OmieDeferredDownloadService) {}
+    private readonly deferred: OmieDeferredDownloadService, @Optional() private readonly jobs?: OmieBatchJobService) {}
 
   onModuleInit() {
     this.timer = setInterval(() => void this.tick(), SCHEDULER_INTERVAL_MS);
@@ -43,8 +44,8 @@ export class OmieDescargasSchedulerService implements OnModuleInit, OnModuleDest
       const active = this.environment.requireProfile().environment;
       if (!(await this.omieDescargasService.tryClaimAutomationRun(runKey))) return;
       this.logger.log(`Iniciando automatismo OMIE ${active} ${madridTime.time}: ${config.daysBack} dias, modo forzado.`);
-      const result = await this.omieDescargasService.ejecutarAutomatizacion(madridTime.time, config.daysBack);
-      this.logger.log(`Automatismo OMIE ${active} ${madridTime.time} finalizado: ${result.totalConsultasEjecutadas} ejecutadas, ${result.procesadas} procesadas, ${result.errores} errores.`);
+      const job = await this.jobs!.enqueueAutomation(madridTime.time, config.daysBack, runKey);
+      this.logger.log(`Automatismo OMIE ${active} ${madridTime.time} encolado: trabajo ${job.id}.`);
     } catch (error) {
       this.logger.error(`Error en automatismo OMIE: ${error instanceof Error ? error.message : String(error)}`);
     } finally {

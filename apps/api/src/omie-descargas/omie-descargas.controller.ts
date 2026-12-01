@@ -1,5 +1,6 @@
 import { BadRequestException, Body, Controller, Get, Param, Post, Put, Query } from "@nestjs/common";
 import { OmieDownloadEstado, OmieTipoDocumento, OmieTipoPrecio } from "@prisma/client";
+import { OmieBatchJobService } from "./omie-batch-job.service";
 import {
   OmieControlCodigo,
   OmieControlModulo,
@@ -11,7 +12,7 @@ import {
 
 @Controller("omie/descargas")
 export class OmieDescargasController {
-  constructor(private readonly omieDescargasService: OmieDescargasService) {}
+  constructor(private readonly omieDescargasService: OmieDescargasService, private readonly jobs: OmieBatchJobService) {}
 
   @Get("control")
   async obtenerControlDescargas(
@@ -46,7 +47,22 @@ export class OmieDescargasController {
 
   @Post("ejecutar-dia")
   async ejecutarDescargaDiaria(@Body() body: unknown, @Query("force") force?: string) {
-    return this.omieDescargasService.descargarTodoElDia(parseDailyBulkBody(body), { force: parseBoolean(force) });
+    return this.jobs.enqueueDay(parseDailyBulkBody(body).fecha, parseBoolean(force));
+  }
+
+  @Get("jobs/latest")
+  async ultimoTrabajo() {
+    return this.jobs.latest();
+  }
+
+  @Get("jobs")
+  async listarTrabajos() {
+    return this.jobs.list();
+  }
+
+  @Get("jobs/:id")
+  async obtenerTrabajo(@Param("id") id: string) {
+    return this.jobs.get(id);
   }
 
   @Get("automatizacion")
@@ -62,7 +78,8 @@ export class OmieDescargasController {
   @Post("automatizacion/ejecutar")
   async ejecutarAutomatizacion(@Body() body: unknown) {
     const request = parseAutomationRunBody(body);
-    return this.omieDescargasService.ejecutarAutomatizacion(request.session, request.daysBack);
+    const config = await this.omieDescargasService.obtenerAutomatizacion();
+    return this.jobs.enqueueAutomation(request.session, request.daysBack ?? config.daysBack);
   }
 
   @Post("control/:id/reprocesar")

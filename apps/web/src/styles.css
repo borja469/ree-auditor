@@ -12155,6 +12155,110 @@ select:disabled {
 .omie-download-feedback.error { border-color: #ecc7bf; border-left-color: #bd554c; background: #fff8f6; color: #853d36; }
 .omie-download-feedback.success { border-color: #bee0c8; border-left-color: #368d5b; background: #f2faf4; color: #285f3d; }
 
+.omie-job-panel {
+  display: grid;
+  gap: 16px;
+  padding: 20px 22px;
+  border-color: #cbdde6;
+  background: linear-gradient(140deg, #f8fcff, #fff 42%);
+}
+.omie-job-header, .omie-job-progress-head, .omie-job-progress-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.omie-job-heading { min-width: 0; }
+.omie-job-eyebrow { color: #527187; font-size: .72rem; font-weight: 850; letter-spacing: .07em; text-transform: uppercase; }
+.omie-job-heading h2 { margin: 4px 0; color: #17394b; font-size: 1.18rem; }
+.omie-job-heading p { margin: 0; color: #5b7382; font-size: .82rem; line-height: 1.45; }
+.omie-job-state {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 11px;
+  border: 1px solid #d6e1e7;
+  border-radius: 999px;
+  background: #f3f7f9;
+  color: #466170;
+  font-size: .78rem;
+  font-weight: 800;
+}
+.omie-job-state.running { border-color: #a9cddd; background: #eaf6fb; color: #176484; }
+.omie-job-state.completed { border-color: #b7dac2; background: #edf8f0; color: #216944; }
+.omie-job-state.completed_with_errors, .omie-job-state.interrupted { border-color: #eac1ba; background: #fff3f0; color: #a13e33; }
+.omie-job-spin { animation: omie-job-spin 1.5s linear infinite; }
+@keyframes omie-job-spin { to { transform: rotate(360deg); } }
+.omie-job-history { display: grid; gap: 5px; max-width: 520px; color: #526b7b; font-size: .73rem; font-weight: 750; }
+.omie-job-history select { min-width: 0; max-width: 100%; padding: 8px 10px; border: 1px solid #cbdce5; border-radius: 8px; background: #fff; color: #24485b; font: inherit; font-size: .82rem; }
+.omie-job-progress-head { align-items: end; margin-bottom: -9px; }
+.omie-job-progress-head > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px; }
+.omie-job-progress-head strong { color: #17394b; font-size: 1.8rem; font-variant-numeric: tabular-nums; line-height: 1; }
+.omie-job-progress-head strong span { color: #718797; font-size: 1rem; }
+.omie-job-progress-head small { color: #5e7583; font-size: .78rem; }
+.omie-job-progress-head .omie-job-percent { color: #247494; font-size: 1.2rem; }
+.omie-job-progress { display: block; width: 100%; height: 12px; overflow: hidden; border: 0; border-radius: 999px; accent-color: #2786a4; background: #e8f0f3; }
+.omie-job-progress::-webkit-progress-bar { background: #e8f0f3; border-radius: 999px; }
+.omie-job-progress::-webkit-progress-value { background: #2786a4; border-radius: 999px; transition: width .3s ease; }
+.omie-job-progress::-moz-progress-bar { background: #2786a4; border-radius: 999px; }
+.omie-job-panel.completed .omie-job-progress { accent-color: #2f955c; }
+.omie-job-panel.completed .omie-job-progress::-webkit-progress-value { background: #2f955c; }
+.omie-job-panel.completed .omie-job-progress::-moz-progress-bar { background: #2f955c; }
+.omie-job-progress-foot { margin-top: -10px; color: #627b8a; font-size: .72rem; }
+.omie-job-progress-foot span:first-child { display: inline-flex; align-items: center; gap: 5px; }
+.omie-job-current { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid #d5e8ef; border-radius: 9px; background: #f1f9fc; color: #1d708e; }
+.omie-job-current.pending { border-color: #e1e6e9; background: #f7f9fa; color: #586e7a; }
+.omie-job-current > div { display: grid; gap: 3px; min-width: 0; }
+.omie-job-current strong { font-size: .8rem; }
+.omie-job-current span { color: #31556a; font-size: .83rem; overflow-wrap: anywhere; }
+.omie-job-alert { display: flex; align-items: flex-start; gap: 10px; padding: 13px 15px; border: 1px solid #ebc7c1; border-radius: 9px; background: #fff7f5; color: #a33e34; }
+.omie-job-alert > div { min-width: 0; }
+.omie-job-alert strong { font-size: .84rem; }
+.omie-job-alert p { margin: 3px 0 0; color: #824e48; font-size: .82rem; line-height: 1.45; overflow-wrap: anywhere; }
+.omie-job-alert small { display: block; margin-top: 6px; color: #824e48; }
+.omie-job-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; }
+.omie-job-stats > div { display: grid; gap: 4px; padding: 11px 13px; border: 1px solid #e0e8ec; border-radius: 9px; background: #fff; }
+.omie-job-stats strong { color: #193d4e; font-size: 1.24rem; font-variant-numeric: tabular-nums; }
+.omie-job-stats span { color: #61798a; font-size: .72rem; line-height: 1.35; }
+.omie-job-stats .good { border-color: #d3eadc; background: #f8fcf9; }
+.omie-job-stats .good strong { color: #23774b; }
+.omie-job-stats .danger { border-color: #edcbc5; background: #fff9f7; }
+.omie-job-stats .danger strong { color: #ae4237; }
+.omie-job-issues { display: grid; gap: 8px; }
+.omie-job-issues > strong { color: #8d4038; font-size: .8rem; }
+.omie-job-issues > div { display: grid; gap: 3px; padding: 9px 11px; border-left: 3px solid #c6685e; border-radius: 0 7px 7px 0; background: #fff8f6; }
+.omie-job-issues span { color: #9a443c; font-size: .72rem; font-weight: 850; }
+.omie-job-issues p { margin: 0; color: #694c49; font-size: .78rem; line-height: 1.4; overflow-wrap: anywhere; }
+.omie-job-details { border: 1px solid #dce7ec; border-radius: 9px; background: #fff; }
+.omie-job-details > summary { display: flex; align-items: center; gap: 8px; padding: 12px 14px; color: #284d60; cursor: pointer; font-size: .82rem; font-weight: 800; list-style: none; }
+.omie-job-details > summary::-webkit-details-marker { display: none; }
+.omie-job-details > summary svg { transition: transform .18s ease; }
+.omie-job-details[open] > summary svg { transform: rotate(90deg); }
+.omie-job-details > summary span { margin-left: auto; color: #728999; font-size: .73rem; font-weight: 650; }
+.omie-job-filter { display: flex; flex-wrap: wrap; gap: 7px; padding: 0 14px 12px; }
+.omie-job-filter button { padding: 6px 10px; border: 1px solid #dce6eb; border-radius: 999px; background: #f7fafb; color: #436273; cursor: pointer; font-size: .72rem; font-weight: 750; }
+.omie-job-filter button.active { border-color: #99c5d5; background: #e9f5f9; color: #126383; }
+.omie-job-empty { margin: 0; padding: 5px 14px 15px; color: #617989; font-size: .8rem; }
+.omie-job-results-scroll { overflow-x: auto; max-height: 390px; overflow-y: auto; border-top: 1px solid #e3ebee; }
+.omie-job-results-table { width: 100%; min-width: 680px; border-collapse: collapse; }
+.omie-job-results-table th { position: sticky; top: 0; padding: 9px 11px; background: #f2f7f9; color: #3a5b6b; font-size: .72rem; text-align: left; }
+.omie-job-results-table td { padding: 9px 11px; border-top: 1px solid #edf1f3; color: #355467; font-size: .78rem; vertical-align: top; }
+.omie-job-results-table td:nth-child(2) small { display: block; margin-top: 3px; color: #688091; }
+.omie-job-results-table td:last-child { min-width: 180px; max-width: 380px; overflow-wrap: anywhere; line-height: 1.4; }
+
+@media (max-width: 760px) {
+  .omie-job-panel { padding: 16px; }
+  .omie-job-header { align-items: flex-start; flex-wrap: wrap; }
+  .omie-job-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 480px) {
+  .omie-job-stats { gap: 6px; }
+  .omie-job-stats > div { padding: 9px; }
+  .omie-job-progress-foot { align-items: flex-start; flex-direction: column; gap: 3px; }
+}
+@media (prefers-reduced-motion: reduce) { .omie-job-spin { animation: none; } }
+
 @media (max-width: 760px) {
   .omie-rule-status-grid { grid-template-columns: minmax(0, 1fr); }
   .omie-download-command-grid .omie-control-panel > .omie-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }

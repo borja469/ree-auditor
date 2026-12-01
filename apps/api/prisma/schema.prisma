@@ -1541,6 +1541,30 @@ model OmieDownloadClaim {
   @@map("omie_download_claims")
 }
 
+model OmieBatchJob {
+  id           String    @id @default(uuid()) @db.Uuid
+  environment  String    @db.VarChar(4)
+  requestKey   String    @map("request_key") @db.VarChar(160)
+  kind         String    @db.VarChar(16)
+  request      Json
+  status       String    @default("PENDING") @db.VarChar(24)
+  total        Int
+  completed    Int       @default(0)
+  current      String?   @db.VarChar(200)
+  results      Json      @default("[]")
+  summary      Json?
+  error        String?   @db.Text
+  ownerToken   String?   @map("owner_token") @db.Uuid
+  leaseUntil   DateTime? @map("lease_until")
+  startedAt    DateTime? @map("started_at")
+  finishedAt   DateTime? @map("finished_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  @@index([environment, status, createdAt])
+  @@map("omie_batch_jobs")
+}
+
 model OmieSiom2CatalogConfig {
   environment String   @db.VarChar(4)
   code        String   @db.VarChar(16)

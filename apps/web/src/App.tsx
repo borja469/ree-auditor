@@ -150,6 +150,7 @@ import {
   type OmieDownloadExecuteRequest,
   type OmieDownloadModulo,
   type OmieDailyBulkDownloadResponse,
+  type OmieBatchJob,
   type OmieAnalisisMensualResponse,
   type OmieComprobacionLiquidacionesResponse,
   type OmieAutomationConfig,
@@ -369,6 +370,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
   const [omieAutomationConfig, setOmieAutomationConfig] = useState<OmieAutomationConfig>();
   const [omieEnvironmentStatus, setOmieEnvironmentStatus] = useState<OmieEnvironmentStatus>();
   const [latestOmieAutomationRun, setLatestOmieAutomationRun] = useState<OmieAutomationRunResponse>();
+  const [selectedOmieBatchJobId, setSelectedOmieBatchJobId] = useState<string>();
   const [omieDownloadFilters, setOmieDownloadFilters] = useState<OmieDownloadControlFilters>({});
   const [omieDownloadDraft, setOmieDownloadDraft] = useState<OmieDownloadExecuteRequest>(() => {
     const today = getTodayInputValue();
@@ -835,18 +837,12 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
 
     try {
       const daysBack = omieAutomationConfig?.daysBack ?? 3;
-      const response = await executeOmieAutomation(daysBack);
-      setLatestOmieAutomationRun(response);
+      const job = await executeOmieAutomation(daysBack);
+      setSelectedOmieBatchJobId(job.id);
       setMessage({
-        tone: response.errores > 0 ? "error" : "success",
-        text: `Automatismo OMIE: ${response.totalConsultasEjecutadas} ejecutadas, ${response.procesadas} procesadas, ${response.sinDatos} sin datos, ${response.errores} errores, ${formatDurationMs(response.tiempoTotalMs)}.`
+        tone: "info",
+        text: `Automatismo OMIE en cola. Trabajo ${job.id}. Puedes seguir el progreso en Descargas OMIE.`
       });
-      const [nextDescargas, nextAutomationConfig] = await Promise.all([
-        getOmieDescargasControl(omieDownloadFilters),
-        getOmieAutomationConfig()
-      ]);
-      setOmieDescargas(nextDescargas);
-      setOmieAutomationConfig(nextAutomationConfig);
     } catch (error) {
       setMessage({ tone: "error", text: error instanceof Error ? error.message : "Error ejecutando automatismo OMIE." });
     } finally {
@@ -928,17 +924,16 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
         return;
       }
 
-      const response = await executeOmieDescargaDiaria(fecha, force);
-      setLatestOmieDailyBulkDownload(response);
+      const job = await executeOmieDescargaDiaria(fecha, force);
+      setSelectedOmieBatchJobId(job.id);
       setOmieDownloadFilters((current) => ({
         ...current,
         fechaDesde: fecha,
         fechaHasta: fecha
       }));
-      setOmieDescargas(await getOmieDescargasControl({ ...omieDownloadFilters, fechaDesde: fecha, fechaHasta: fecha }));
       const feedback: Message = {
-        tone: response.errores > 0 || response.bloqueadas > 0 ? "error" : "success",
-        text: `Descarga diaria OMIE ${fecha}: ${response.totalConsultasEjecutadas} ejecutadas, ${response.procesadas} procesadas, ${response.sinDatos} sin datos, ${response.bloqueadas} bloqueadas por 8100, ${response.aplazadas} aplazadas, ${response.errores} errores, ${formatDurationMs(response.tiempoTotalMs)}.`
+        tone: "info",
+        text: `Descarga diaria OMIE ${fecha} en cola. Trabajo ${job.id}; el progreso se muestra debajo.`
       };
       setMessage(feedback);
       setOmieDownloadFeedback(feedback);
@@ -948,6 +943,18 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
       setOmieDownloadFeedback(feedback);
     } finally {
       stopLoading();
+    }
+  }
+
+  async function onOmieBatchFinished(job: OmieBatchJob) {
+    if (job.summary) {
+      if (job.kind === "DAY") setLatestOmieDailyBulkDownload(job.summary as OmieDailyBulkDownloadResponse);
+      else setLatestOmieAutomationRun(job.summary as OmieAutomationRunResponse);
+    }
+    try {
+      setOmieDescargas(await getOmieDescargasControl(omieDownloadFilters));
+    } catch (error) {
+      setMessage({ tone: "error", text: error instanceof Error ? error.message : "No se pudo actualizar la tabla OMIE." });
     }
   }
 
@@ -2693,6 +2700,8 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
               detail={selectedOmieDownloadDetail}
               latestDailyBulkDownload={latestOmieDailyBulkDownload}
               latestAutomationRun={latestOmieAutomationRun}
+              selectedJobId={selectedOmieBatchJobId}
+              onJobFinished={onOmieBatchFinished}
               loading={loading}
               onAutomationChange={setOmieAutomationConfig}
               onAutomationSave={saveOmieAutomation}

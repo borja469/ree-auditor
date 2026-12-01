@@ -1,14 +1,15 @@
 ﻿import { useMemo } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BarChart3, Clock3, Download, Eye, FileDown, PauseCircle, RotateCw, Search, ShieldCheck, TrendingUp } from "lucide-react";
 import { TechnicalDataTable } from "../../../components/technical-data-table/TechnicalDataTable";
 import type { RowQuality, TechnicalColumn } from "../../../components/technical-data-table/TechnicalDataTableTypes";
 import { normalizeOmieSesionInput } from "../../../app-shell/AppState";
-import { getOmieMinimumStatus, type OmieMinimumStatus } from "../../../api";
+import { getOmieBatchJob, getOmieBatchJobs, getOmieMinimumStatus, type OmieBatchJob, type OmieBatchJobListItem, type OmieMinimumStatus } from "../../../api";
 import type { OmieAutomationConfig, OmieAutomationRunResponse, OmieDailyBulkDownloadResponse, OmieDownloadCodigo, OmieDownloadControlFilters, OmieDownloadControlRow, OmieDownloadDetail, OmieDownloadDocumentType, OmieDownloadEstado, OmieDownloadExecuteRequest, OmieDownloadModulo, OmieEnvironmentStatus } from "../../../api";
 import { formatDateTime } from "../../ree-losses/ReeLossesHelpers";
 import { LoadStatusBadge, PanelTitle, formatFullDate, formatNumber } from "../../shared/RestoredModuleCommon";
 import { OmieRestrictionsSection } from "./OmieRestrictionsSection";
+import { OmieBatchJobPanel } from "./OmieBatchJobPanel";
 
 const AUTOMATION_HOUR_OPTIONS = Array.from({ length: 24 }, (_, index) => String(index).padStart(2, "0"));
 const AUTOMATION_MINUTE_OPTIONS = ["00", "15", "30", "45"];
@@ -23,6 +24,8 @@ type OmieDownloadControlProps = {
   detail?: OmieDownloadDetail;
   latestDailyBulkDownload?: OmieDailyBulkDownloadResponse;
   latestAutomationRun?: OmieAutomationRunResponse;
+  selectedJobId?: string;
+  onJobFinished: (job: OmieBatchJob) => void;
   loading: boolean;
   onAutomationChange: (value: OmieAutomationConfig) => void;
   onAutomationSave: (value: OmieAutomationConfig) => void;
@@ -48,8 +51,10 @@ export function OmieDescargasControlModule({
   filters,
   draft,
   detail,
-  latestDailyBulkDownload,
-  latestAutomationRun,
+  latestDailyBulkDownload: previousDailyBulkDownload,
+  latestAutomationRun: previousAutomationRun,
+  selectedJobId,
+  onJobFinished,
   loading,
   onAutomationChange,
   onAutomationSave,
@@ -70,6 +75,42 @@ export function OmieDescargasControlModule({
   const historyColumns = useMemo(() => buildOmieDownloadHistoryColumns(onShowDetail, onReprocess, onRedownload), [onReprocess, onRedownload, onShowDetail]);
   const selectedMode = draft.codigoOmie;
   const [minimumStatus, setMinimumStatus] = useState<OmieMinimumStatus>();
+  const [job, setJob] = useState<OmieBatchJob | null>();
+  const [jobList, setJobList] = useState<OmieBatchJobListItem[]>([]);
+  const [chosenJobId, setChosenJobId] = useState<string>();
+  const chosenJobIdRef = useRef<string | undefined>(undefined);
+  const [jobError, setJobError] = useState<string>();
+  const notifiedJobs = useRef(new Set<string>());
+  const onJobFinishedRef = useRef(onJobFinished);
+  onJobFinishedRef.current = onJobFinished;
+  useEffect(() => {
+    if (selectedJobId) { chosenJobIdRef.current = selectedJobId; setChosenJobId(selectedJobId); }
+  }, [selectedJobId]);
+  useEffect(() => {
+    let active = true;
+    const read = () => { void getOmieBatchJobs().then(async (list) => {
+      if (!active) return;
+      setJobList(list);
+      const id = chosenJobIdRef.current ?? list.find((entry) => entry.status === "RUNNING")?.id ?? list[0]?.id;
+      if (!id) { setJob(null); return; }
+      if (!chosenJobIdRef.current) { chosenJobIdRef.current = id; setChosenJobId(id); }
+      const next = await getOmieBatchJob(id);
+      if (!active || id !== chosenJobIdRef.current) return;
+      setJob(next);
+      setJobError(undefined);
+      if (["COMPLETED", "COMPLETED_WITH_ERRORS", "INTERRUPTED"].includes(next.status) && !notifiedJobs.current.has(next.id)) {
+        notifiedJobs.current.add(next.id);
+        onJobFinishedRef.current(next);
+      }
+    }).catch((error) => { if (active) setJobError(error instanceof Error ? error.message : "No se pudo consultar el trabajo OMIE."); }); };
+    read();
+    const timer = window.setInterval(read, 3000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, []);
+  const latestDailyBulkDownload = job?.kind === "DAY" && job.summary
+    ? job.summary as OmieDailyBulkDownloadResponse : previousDailyBulkDownload;
+  const latestAutomationRun = job?.kind === "AUTOMATION" && job.summary
+    ? job.summary as OmieAutomationRunResponse : previousAutomationRun;
   useEffect(() => {
     let active = true;
     const read = () => { void getOmieMinimumStatus(selectedMode).then((status) => {
@@ -358,6 +399,15 @@ export function OmieDescargasControlModule({
           )}
         </div>
       </div>
+
+      {job && <OmieBatchJobPanel job={job} jobs={jobList} selectedId={chosenJobId ?? job.id}
+        onSelect={(id) => {
+          chosenJobIdRef.current = id;
+          setChosenJobId(id);
+          void getOmieBatchJob(id).then((next) => { if (chosenJobIdRef.current === id) { setJob(next); setJobError(undefined); } })
+            .catch((error) => setJobError(error instanceof Error ? error.message : "No se pudo consultar el trabajo OMIE."));
+        }} />}
+      {jobError && <div className="omie-download-feedback error" role="alert">{jobError}</div>}
 
       {latestDailyBulkDownload && (
         <div className="panel wide omie-compact-detail">

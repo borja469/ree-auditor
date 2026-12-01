@@ -147,6 +147,8 @@ export type OmieAutomationConfigInput = {
 type SyncOptions = {
   force?: boolean;
   deferExcluded?: boolean;
+  onItem?: (item: OmieDownloadDailyBulkItem, completed: number) => Promise<void>;
+  onStartItem?: (task: ReturnType<typeof buildDailyBulkTasks>[number]) => Promise<void>;
 };
 
 @Injectable()
@@ -341,6 +343,8 @@ export class OmieDescargasService {
     const resultados: OmieDownloadDailyBulkItem[] = [];
 
     for (const task of tasks) {
+      await options.onStartItem?.(task);
+      const previousCount = resultados.length;
       try {
         const response = await this.ejecutarDescarga(task.request, options);
         const skipped = response.message === "Ya existe descarga procesada" && !options.force;
@@ -390,6 +394,10 @@ export class OmieDescargasService {
           mensaje: error instanceof Error ? error.message : String(error),
           downloadId: null
         });
+      } finally {
+        if (resultados.length > previousCount) {
+          await options.onItem?.(resultados[resultados.length - 1], resultados.length);
+        }
       }
     }
 
@@ -451,16 +459,28 @@ export class OmieDescargasService {
     return serializeAutomationConfig(config);
   }
 
-  async ejecutarAutomatizacion(session: string, daysBack?: number): Promise<OmieAutomationRunResponse> {
+  async ejecutarAutomatizacion(
+    session: string,
+    daysBack?: number,
+    onItem?: (item: OmieDownloadDailyBulkItem, fecha: string, completed: number) => Promise<void>,
+    scheduledDates?: string[],
+    onStartItem?: (task: ReturnType<typeof buildDailyBulkTasks>[number], fecha: string) => Promise<void>
+  ): Promise<OmieAutomationRunResponse> {
     const normalizedSession = normalizeAutomationTime(session);
     const config = await this.getOrCreateAutomationConfig();
     const resolvedDaysBack = normalizeDaysBack(daysBack ?? config.daysBack);
     const startedAt = new Date();
-    const dates = buildAutomationDownloadDates(resolvedDaysBack, startedAt);
+    const dates = scheduledDates ?? buildAutomationDownloadDates(resolvedDaysBack, startedAt);
     const resultados: OmieDownloadDailyBulkResponse[] = [];
 
+    let completed = 0;
     for (const fecha of dates) {
-      resultados.push(await this.descargarTodoElDia({ fecha }, { force: true, deferExcluded: config.active }));
+      resultados.push(await this.descargarTodoElDia({ fecha }, {
+        force: true,
+        deferExcluded: config.active,
+        onStartItem: (task) => onStartItem?.(task, fecha) ?? Promise.resolve(),
+        onItem: async (item) => { completed += 1; await onItem?.(item, fecha, completed); }
+      }));
     }
 
     const finishedAt = new Date();
