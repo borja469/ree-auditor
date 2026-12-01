@@ -153,6 +153,7 @@ import {
   type OmieAnalisisMensualResponse,
   type OmieComprobacionLiquidacionesResponse,
   type OmieAutomationConfig,
+  type OmieEnvironmentStatus,
   type OmieAutomationRunResponse,
   type MibgasPrivateLiquidationCheckResponse,
   type OmiePrecioPeriodo,
@@ -203,6 +204,7 @@ import {
   getOmieDescargaDetalle,
   getOmieDescargasControl,
   getOmieAutomationConfig,
+  getOmieEnvironment,
   getOmiePrecios,
   getOmieProgramaIntradiario,
   getOmieProgramaMercadoDiario,
@@ -365,6 +367,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
   const [mibgasLiquidationCheck, setMibgasLiquidationCheck] = useState<MibgasPrivateLiquidationCheckResponse>();
   const [omieDescargas, setOmieDescargas] = useState<OmieDownloadControlRow[]>([]);
   const [omieAutomationConfig, setOmieAutomationConfig] = useState<OmieAutomationConfig>();
+  const [omieEnvironmentStatus, setOmieEnvironmentStatus] = useState<OmieEnvironmentStatus>();
   const [latestOmieAutomationRun, setLatestOmieAutomationRun] = useState<OmieAutomationRunResponse>();
   const [omieDownloadFilters, setOmieDownloadFilters] = useState<OmieDownloadControlFilters>({});
   const [omieDownloadDraft, setOmieDownloadDraft] = useState<OmieDownloadExecuteRequest>(() => {
@@ -372,6 +375,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
     return { codigoOmie: "5302", fecha: today, fechaDesde: today, fechaHasta: today, sesion: "01" };
   });
   const [latestOmieDailyBulkDownload, setLatestOmieDailyBulkDownload] = useState<OmieDailyBulkDownloadResponse>();
+  const [omieDownloadFeedback, setOmieDownloadFeedback] = useState<Message>();
   const [selectedOmieDownloadDetail, setSelectedOmieDownloadDetail] = useState<OmieDownloadDetail>();
   const [omieTransactionFilters, setOmieTransactionFilters] = useState<OmieTransactionDownloadFilters>({});
   const [omieTransactionDownloads, setOmieTransactionDownloads] = useState<OmieTransactionDownloadRow[]>([]);
@@ -418,6 +422,15 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
   const [message, setMessage] = useState<Message>();
   const isBusy = loading || uploading;
   const appBusy = isBusy || globalLoading.blocking;
+
+  useEffect(() => {
+    if (!isOmieSection(section)) return;
+    let cancelled = false;
+    void getOmieEnvironment().then((status) => { if (!cancelled) setOmieEnvironmentStatus(status); }).catch((error) => {
+      if (!cancelled) setMessage({ tone: "error", text: error instanceof Error ? error.message : "No se pudo leer el entorno OMIE." });
+    });
+    return () => { cancelled = true; };
+  }, [section]);
 
   useEffect(() => {
     setOpenSidebarGroups((current) => {
@@ -871,22 +884,29 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
       return;
     }
 
+    setOmieDownloadFeedback(undefined);
     try {
       const request = normalizeOmieDownloadRequest(omieDownloadDraft);
       if (!request) {
-        setMessage({ tone: "error", text: "Completa fecha y sesión cuando sean obligatorias." });
+        const feedback: Message = { tone: "error", text: "Completa fecha y sesión cuando sean obligatorias." };
+        setMessage(feedback);
+        setOmieDownloadFeedback(feedback);
         return;
       }
 
       const response = await executeOmieDescarga(request, force);
       setSelectedOmieDownloadDetail(response.download);
       await refreshAfterOmieDownload(response.download);
-      setMessage({
+      const feedback: Message = {
         tone: response.message ? "info" : "success",
         text: response.message ?? `${response.download.modulo} € ${response.download.consulta}: ${response.download.registros.toLocaleString("es-ES")} registros.`
-      });
+      };
+      setMessage(feedback);
+      setOmieDownloadFeedback(feedback);
     } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : "Error ejecutando descarga OMIE." });
+      const feedback: Message = { tone: "error", text: error instanceof Error ? error.message : "Error ejecutando descarga OMIE." };
+      setMessage(feedback);
+      setOmieDownloadFeedback(feedback);
     } finally {
       stopLoading();
     }
@@ -898,10 +918,13 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
       return;
     }
 
+    setOmieDownloadFeedback(undefined);
     try {
       const fecha = getOmieDailyBulkDate(omieDownloadDraft);
       if (!fecha) {
-        setMessage({ tone: "error", text: "Selecciona Fecha Programa para descargar todo el día." });
+        const feedback: Message = { tone: "error", text: "Selecciona Fecha Programa para descargar todo el día." };
+        setMessage(feedback);
+        setOmieDownloadFeedback(feedback);
         return;
       }
 
@@ -913,12 +936,16 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
         fechaHasta: fecha
       }));
       setOmieDescargas(await getOmieDescargasControl({ ...omieDownloadFilters, fechaDesde: fecha, fechaHasta: fecha }));
-      setMessage({
-        tone: response.errores > 0 ? "error" : "success",
-        text: `Descarga diaria OMIE ${fecha}: ${response.totalConsultasEjecutadas} ejecutadas, ${response.procesadas} procesadas, ${response.sinDatos} sin datos, ${response.errores} errores, ${formatDurationMs(response.tiempoTotalMs)}.`
-      });
+      const feedback: Message = {
+        tone: response.errores > 0 || response.bloqueadas > 0 ? "error" : "success",
+        text: `Descarga diaria OMIE ${fecha}: ${response.totalConsultasEjecutadas} ejecutadas, ${response.procesadas} procesadas, ${response.sinDatos} sin datos, ${response.bloqueadas} bloqueadas por 8100, ${response.aplazadas} aplazadas, ${response.errores} errores, ${formatDurationMs(response.tiempoTotalMs)}.`
+      };
+      setMessage(feedback);
+      setOmieDownloadFeedback(feedback);
     } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : "Error ejecutando descarga diaria OMIE." });
+      const feedback: Message = { tone: "error", text: error instanceof Error ? error.message : "Error ejecutando descarga diaria OMIE." };
+      setMessage(feedback);
+      setOmieDownloadFeedback(feedback);
     } finally {
       stopLoading();
     }
@@ -2584,6 +2611,13 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
 
           {message && <div className={`status-message ${message.tone}`}>{message.text}</div>}
 
+          {isOmieSection(section) && section !== "omieDescargas" && (
+            <div className="omie-environment-banner" role="status">
+              Entorno OMIE: <strong>{omieEnvironmentStatus?.active ?? "SIN SELECCIÓN"}</strong>
+              {!omieEnvironmentStatus?.ready ? " · Conexión pendiente de configuración" : ""}
+            </div>
+          )}
+
           {section === "omieProgramas" && (
             <OmieProgramasModule
               view={omieProgramasView}
@@ -2652,6 +2686,8 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
             <OmieDescargasControlModule
               descargas={omieDescargas}
               automationConfig={omieAutomationConfig}
+              environmentStatus={omieEnvironmentStatus}
+              feedback={omieDownloadFeedback}
               filters={omieDownloadFilters}
               draft={omieDownloadDraft}
               detail={selectedOmieDownloadDetail}
@@ -2662,7 +2698,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
               onAutomationSave={saveOmieAutomation}
               onAutomationRunNow={runOmieAutomationNow}
               onFiltersChange={setOmieDownloadFilters}
-              onDraftChange={setOmieDownloadDraft}
+              onDraftChange={(value) => { setOmieDownloadDraft(value); setOmieDownloadFeedback(undefined); }}
               onApply={() => refreshOmieDescargas(omieDownloadFilters)}
               onDownload={() => executeOmieDownloadDraft(false)}
               onForceDownload={() => executeOmieDownloadDraft(true)}

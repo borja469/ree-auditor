@@ -13,6 +13,7 @@ import { MirModule } from "./mir/mir.module";
 import { MibgasPrivateModule } from "./mibgas-private/mibgas-private.module";
 import { OmieAnalisisModule } from "./omie-analisis/omie-analisis.module";
 import { OmieDescargasModule } from "./omie-descargas/omie-descargas.module";
+import { OmieEnvironmentModule } from "./omie-siom2/omie-environment.module";
 import { OmieGuaranteesModule } from "./omie-guarantees/omie-guarantees.module";
 import { OmiePreciosModule } from "./omie-precios/omie-precios.module";
 import { OmieProgramasModule } from "./omie-programas/omie-programas.module";
@@ -31,6 +32,7 @@ import { SipsModule } from "./sips/sips.module";
   imports: [
     AuthModule,
     PrismaModule,
+    OmieEnvironmentModule,
     HealthModule,
     AnnualReportModule,
     BillingDashboardModule,

@@ -1,5 +1,6 @@
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from "@nestjs/common";
 import { OmieDownloadEstado, OmieTipoDocumento, OmieTipoPrecio, Prisma } from "@prisma/client";
+import { ConflictException } from "@nestjs/common";
 import { OmiePreciosService } from "../omie-precios/omie-precios.service";
 import { OmieProgramasService } from "../omie-programas/omie-programas.service";
 import {
@@ -11,6 +12,10 @@ import {
 import { OMIE_ENERGIA_UMEDIDA, OMIE_ENERGIA_UNIDADES, normalizeOmieEnergiaSesion, normalizeOmieEnergiaUnidad, type OmieEnergiaUnidad } from "../omie-siom2/omie-energia";
 import { OmieTransaccionesService } from "../omie-transacciones/omie-transacciones.service";
 import { PrismaService } from "../prisma/prisma.service";
+import { withOmieOperation } from "../omie-siom2/omie-operation-context";
+import { OmieExclusionDeferredError } from "../omie-siom2/omie-exclusion.service";
+import { OmieDeferredDownloadService } from "./omie-deferred-download.service";
+import { OmieDownloadClaimService } from "./omie-download-claim.service";
 
 const MAX_CONTROL_ROWS = 500;
 
@@ -84,7 +89,7 @@ export type OmieDownloadDailyBulkItem = {
   consulta: string;
   sesion: string | null;
   uOfertante: OmieEnergiaUnidad | null;
-  estado: "PROCESADO" | "SIN_DATOS" | "ERROR" | "OMITIDO";
+  estado: "PROCESADO" | "SIN_DATOS" | "ERROR" | "OMITIDO" | "BLOQUEADA" | "APLAZADA";
   registros: number;
   mensaje: string;
   downloadId: string | null;
@@ -99,6 +104,8 @@ export type OmieDownloadDailyBulkResponse = {
   sinDatos: number;
   errores: number;
   omitidas: number;
+  bloqueadas: number;
+  aplazadas: number;
   tiempoTotalMs: number;
   resultados: OmieDownloadDailyBulkItem[];
 };
@@ -125,6 +132,8 @@ export type OmieAutomationRunResponse = {
   sinDatos: number;
   errores: number;
   omitidas: number;
+  bloqueadas: number;
+  aplazadas: number;
   tiempoTotalMs: number;
   resultados: OmieDownloadDailyBulkResponse[];
 };
@@ -137,16 +146,20 @@ export type OmieAutomationConfigInput = {
 
 type SyncOptions = {
   force?: boolean;
+  deferExcluded?: boolean;
 };
 
 @Injectable()
 export class OmieDescargasService {
+  private readonly operationLogger = new Logger(OmieDescargasService.name);
   constructor(
     private readonly prisma: PrismaService,
     private readonly omieProgramasService: OmieProgramasService,
     private readonly omiePreciosService: OmiePreciosService,
     private readonly omieTransaccionesService: OmieTransaccionesService,
-    private readonly omieReerService: OmieReerService
+    private readonly omieReerService: OmieReerService,
+    @Optional() private readonly deferred?: OmieDeferredDownloadService,
+    @Optional() private readonly claims?: OmieDownloadClaimService
   ) {}
 
   async obtenerControlDescargas(filters: OmieDownloadControlFilters = {}): Promise<OmieDownloadControlRow[]> {
@@ -255,6 +268,23 @@ export class OmieDescargasService {
   }
 
   async ejecutarDescarga(request: OmieDownloadExecuteRequest, options: SyncOptions = {}) {
+    return withOmieOperation(async (operationId) => {
+      this.operationLogger.log(`OMIE operation=${operationId} action=ejecutarDescarga code=${request.codigoOmie} force=${Boolean(options.force)}.`);
+      if (!this.claims) throw new Error("Reclamación compartida OMIE no disponible.");
+      const claim = await this.claims.claim(request, operationId, Boolean(options.force));
+      if (!claim.acquired) throw new ConflictException({
+        message: claim.row.status === "INTERRUPTED"
+          ? "La descarga anterior quedó interrumpida; revise el intento antes de forzar una nueva ejecución."
+          : "Ya hay una descarga equivalente en curso.",
+        operationId: claim.row.operationId, status: claim.row.status,
+        downloadId: claim.row.downloadId, leaseUntil: claim.row.leaseUntil.toISOString()
+      });
+      return this.claims.run(claim.row, () => this.ejecutarDescargaCore(request, options),
+        (result) => claimDownloadIdForResult(request.codigoOmie, result.download.id));
+    });
+  }
+
+  private async ejecutarDescargaCore(request: OmieDownloadExecuteRequest, options: SyncOptions = {}) {
     const codigo = parseCodigo(request.codigoOmie);
     const fecha = request.fecha ?? request.fechaDesde;
 
@@ -298,6 +328,13 @@ export class OmieDescargasService {
   }
 
   async descargarTodoElDia(request: OmieDownloadDailyBulkRequest, options: SyncOptions = {}): Promise<OmieDownloadDailyBulkResponse> {
+    return withOmieOperation(async (operationId) => {
+      this.operationLogger.log(`OMIE operation=${operationId} action=descargarTodoElDia force=${Boolean(options.force)}.`);
+      return this.descargarTodoElDiaCore(request, options);
+    });
+  }
+
+  private async descargarTodoElDiaCore(request: OmieDownloadDailyBulkRequest, options: SyncOptions = {}): Promise<OmieDownloadDailyBulkResponse> {
     const fecha = requireFecha(request.fecha);
     const startedAt = Date.now();
     const tasks = buildDailyBulkTasks(fecha);
@@ -319,6 +356,29 @@ export class OmieDescargasService {
           downloadId: response.download.id
         });
       } catch (error) {
+        if (error instanceof ConflictException && !(error instanceof OmieExclusionDeferredError)) {
+          const state = error.getResponse() as { operationId?: string; status?: string; message?: string };
+          resultados.push({
+            codigoOmie: task.codigoOmie, modulo: task.modulo, consulta: task.consulta,
+            sesion: task.sesion, uOfertante: task.uOfertante, estado: "OMITIDO", registros: 0,
+            mensaje: `${state.message ?? "Descarga equivalente ya reclamada."} Operación ${state.operationId ?? "desconocida"}; estado ${state.status ?? "desconocido"}.`,
+            downloadId: null
+          });
+          continue;
+        }
+        if (error instanceof OmieExclusionDeferredError) {
+          if (options.deferExcluded) {
+            if (!this.deferred) throw new Error("Cola de descargas OMIE no disponible.");
+            await this.deferred.enqueue(task.request, error.nextAllowedAt);
+          }
+          resultados.push({
+            codigoOmie: task.codigoOmie, modulo: task.modulo, consulta: task.consulta,
+            sesion: task.sesion, uOfertante: task.uOfertante,
+            estado: options.deferExcluded ? "APLAZADA" : "BLOQUEADA", registros: 0,
+            mensaje: error.message, downloadId: null
+          });
+          continue;
+        }
         resultados.push({
           codigoOmie: task.codigoOmie,
           modulo: task.modulo,
@@ -337,11 +397,13 @@ export class OmieDescargasService {
       fecha,
       force: Boolean(options.force),
       totalConsultas: tasks.length,
-      totalConsultasEjecutadas: resultados.filter((item) => item.estado !== "OMITIDO").length,
+      totalConsultasEjecutadas: resultados.filter((item) => !["OMITIDO", "BLOQUEADA", "APLAZADA"].includes(item.estado)).length,
       procesadas: resultados.filter((item) => item.estado === "PROCESADO").length,
       sinDatos: resultados.filter((item) => item.estado === "SIN_DATOS").length,
       errores: resultados.filter((item) => item.estado === "ERROR").length,
       omitidas: resultados.filter((item) => item.estado === "OMITIDO").length,
+      bloqueadas: resultados.filter((item) => item.estado === "BLOQUEADA").length,
+      aplazadas: resultados.filter((item) => item.estado === "APLAZADA").length,
       tiempoTotalMs: Date.now() - startedAt,
       resultados
     };
@@ -398,7 +460,7 @@ export class OmieDescargasService {
     const resultados: OmieDownloadDailyBulkResponse[] = [];
 
     for (const fecha of dates) {
-      resultados.push(await this.descargarTodoElDia({ fecha }, { force: true }));
+      resultados.push(await this.descargarTodoElDia({ fecha }, { force: true, deferExcluded: config.active }));
     }
 
     const finishedAt = new Date();
@@ -415,19 +477,19 @@ export class OmieDescargasService {
       sinDatos: sumAutomation(resultados, "sinDatos"),
       errores: sumAutomation(resultados, "errores"),
       omitidas: sumAutomation(resultados, "omitidas"),
+      bloqueadas: sumAutomation(resultados, "bloqueadas"),
+      aplazadas: sumAutomation(resultados, "aplazadas"),
       tiempoTotalMs: finishedAt.getTime() - startedAt.getTime(),
       resultados
     };
   }
 
-  async markAutomationRun(runKey: string) {
-    await this.prisma.omieAutomationConfig.update({
-      where: { id: 1 },
-      data: {
-        lastRunKey: runKey,
-        lastRunAt: new Date()
-      }
+  async tryClaimAutomationRun(runKey: string): Promise<boolean> {
+    const result = await this.prisma.omieAutomationConfig.updateMany({
+      where: { id: 1, OR: [{ lastRunKey: null }, { lastRunKey: { not: runKey } }] },
+      data: { lastRunKey: runKey, lastRunAt: new Date() }
     });
+    return result.count === 1;
   }
 
   private async getOrCreateAutomationConfig() {
@@ -475,6 +537,15 @@ export class OmieDescargasService {
       result
     };
   }
+}
+
+// REER 9230 uses a composite UI identifier; the claim's download_id column is UUID.
+export function claimDownloadIdForResult(code: string, id: string): string | undefined {
+  if (code === "9230") return undefined;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    throw new Error(`Consulta ${code}: identificador de descarga incompatible con la reclamación UUID.`);
+  }
+  return id;
 }
 
 function serializeAutomationConfig(config: {
@@ -544,7 +615,7 @@ export function buildAutomationDownloadDates(daysBack: number, referenceDate: Da
   return dates;
 }
 
-function sumAutomation<K extends "totalConsultas" | "totalConsultasEjecutadas" | "procesadas" | "sinDatos" | "errores" | "omitidas">(
+function sumAutomation<K extends "totalConsultas" | "totalConsultasEjecutadas" | "procesadas" | "sinDatos" | "errores" | "omitidas" | "bloqueadas" | "aplazadas">(
   resultados: OmieDownloadDailyBulkResponse[],
   key: K
 ) {
@@ -1023,7 +1094,7 @@ function buildLog(row: OmieDownloadControlRow) {
     `${row.createdAt} registro creado para ${row.modulo}/${row.consulta} (${row.codigoOmie}).`,
     `${row.fechaDescarga} fecha de descarga registrada.`,
     `${row.updatedAt} estado actual: ${row.estado}; registros: ${row.registros}.`,
-    row.mensajeError ? `Error: ${row.mensajeError}` : "Sin error registrado.",
+    row.mensajeError ? `${row.estado === "SIN_DATOS" ? "Aviso" : "Error"}: ${row.mensajeError}` : "Sin error registrado.",
     row.rawXmlDisponible ? "XML disponible." : "XML no persistido para esta descarga.",
     row.rawJsonDisponible ? "JSON de control disponible." : "JSON no disponible."
   ];

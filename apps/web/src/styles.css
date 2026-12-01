@@ -9943,6 +9943,12 @@ select:disabled {
   max-height: min(44vh, 430px);
 }
 
+.omie-detail-error.is-notice {
+  color: #fef3c7;
+  background: #302616;
+  border-color: #a47a32;
+}
+
 .forecast-automation-box {
   display: grid;
   gap: 10px;
@@ -11993,4 +11999,170 @@ select:disabled {
   .ops-view-toggle button {
     flex: 1;
   }
+}
+.omie-environment-banner {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--border, #8ea0b8);
+  border-radius: 8px;
+  background: var(--surface, #f4f7fb);
+  font-weight: 600;
+}
+
+.omie-environment-config {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px;
+}
+
+.omie-environment-config p { margin: 0; }
+
+.omie-restrictions { display: grid; gap: 14px; }
+.omie-restrictions-head, .omie-restrictions-actions, .omie-restrictions-filter, .omie-restrictions-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.omie-restrictions-head h2 { margin: 0 0 4px; font-size: 1.1rem; }
+.omie-restrictions-head p, .omie-restrictions-note { margin: 0; color: var(--text-muted, #64748b); }
+.omie-restrictions-tabs { display: flex; gap: 4px; }
+.omie-restrictions-tabs button, .omie-restrictions-pagination button { cursor: pointer; border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px 12px; background: transparent; color: inherit; }
+.omie-restrictions-tabs button.active { background: #dbeafe; border-color: #60a5fa; color: #1e3a8a; font-weight: 700; }
+.omie-restrictions-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.omie-restrictions-meta > div { display: grid; gap: 3px; border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; min-width: 0; }
+.omie-restrictions-meta span { color: var(--text-muted, #64748b); font-size: .82rem; }
+.omie-restrictions-meta strong { overflow-wrap: anywhere; }
+.omie-restrictions-filter label { display: flex; align-items: center; gap: 8px; }
+.omie-restrictions-filter input, .omie-restrictions-filter select { border: 1px solid #cbd5e1; border-radius: 6px; padding: 7px; max-width: 100%; }
+.omie-restrictions-table-wrap { overflow-x: auto; }
+.omie-restrictions table { border-collapse: collapse; width: 100%; }
+.omie-restrictions th, .omie-restrictions td { border-bottom: 1px solid #e2e8f0; padding: 8px 10px; text-align: left; vertical-align: top; }
+.omie-restrictions th button { border: 0; padding: 0; background: transparent; color: inherit; cursor: pointer; font: inherit; font-weight: 700; text-align: left; }
+.omie-restrictions td small { display: block; color: var(--text-muted, #64748b); }
+.omie-restrictions-pagination button:disabled { opacity: .45; cursor: default; }
+
+/* OMIE Descargas: estado de conexión y restricciones de envío. */
+.omie-download-status-panel {
+  display: grid;
+  gap: 14px;
+  padding: 17px 19px;
+  border-color: #c9dce7;
+  background: linear-gradient(135deg, #f8fcff 0%, #ffffff 62%);
+}
+.omie-download-status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.omie-download-status-head > div { display: grid; gap: 4px; min-width: 0; }
+.omie-download-status-eyebrow {
+  color: #526b7b;
+  font-size: .72rem;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.omie-download-status-head strong { display: flex; align-items: center; gap: 9px; color: #153344; font-size: 1.08rem; }
+.omie-download-status-head small { color: #526b7b; line-height: 1.4; }
+.omie-env-pill, .omie-automation-pill, .omie-result-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: fit-content;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.omie-env-pill { padding: 4px 9px; font-size: .73rem; letter-spacing: .04em; }
+.omie-env-pill.test { border-color: #abd8f0; background: #e9f5fd; color: #075984; }
+.omie-env-pill.prod { border-color: #bbd6c6; background: #e9f6ee; color: #17633c; }
+.omie-env-pill.missing { border-color: #ecc3bd; background: #fff0ed; color: #a33830; }
+.omie-automation-pill { padding: 7px 11px; font-size: .78rem; }
+.omie-automation-pill.active { border-color: #b4dbc4; background: #edf8f0; color: #17633c; }
+.omie-automation-pill.paused { border-color: #d8dfe5; background: #f3f5f7; color: #475c6b; }
+.omie-rule-status-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.omie-rule-status {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid #d9e7ec;
+  border-left: 4px solid #239480;
+  border-radius: 9px;
+  background: #fff;
+}
+.omie-rule-status.stale { border-left-color: #ba852d; background: #fffcf5; }
+.omie-rule-status.blocked { border-left-color: #c55950; background: #fffaf9; }
+.omie-rule-status.loading { border-left-color: #9fb2be; background: #f8fafb; }
+.omie-rule-code { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; color: #17394b; font-size: .82rem; font-weight: 900; }
+.omie-rule-code small { color: #60798a; font-size: .73rem; font-weight: 650; }
+.omie-rule-status strong { color: #153344; font-size: .91rem; }
+.omie-rule-status p { margin: 0; color: #50697a; font-size: .79rem; line-height: 1.45; }
+.omie-download-command-grid .omie-control-panel > .omie-toolbar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: end;
+  gap: 10px;
+}
+.omie-download-command-grid .omie-control-panel > .omie-toolbar .filter-field { min-width: 0; }
+.omie-download-command-grid .omie-control-panel > .omie-toolbar > button { justify-self: start; }
+
+.omie-layout-c .omie-restrictions {
+  gap: 13px;
+  padding: 18px 20px;
+  border-color: #d5e3e8;
+}
+.omie-restrictions-head h2 { color: #17394b; }
+.omie-restrictions-head p { font-size: .81rem; line-height: 1.45; }
+.omie-restrictions-tabs { padding: 3px; border-radius: 8px; background: #edf3f6; }
+.omie-restrictions-tabs button { min-width: 65px; border-color: transparent; }
+.omie-restrictions-tabs button.active { border-color: #a9c9db; background: #fff; color: #0f5f82; box-shadow: 0 1px 3px #17445d1a; }
+.omie-restrictions-meta > div { border-color: #dbe7eb; border-radius: 8px; background: #f9fcfd; }
+.omie-restrictions-meta span { font-size: .72rem; font-weight: 750; }
+.omie-restrictions-meta strong { color: #193d4e; font-size: .84rem; }
+.omie-restrictions-note { padding: 9px 12px; border-left: 3px solid #9db9c8; background: #f7fafc; border-radius: 0 6px 6px 0; font-size: .78rem; line-height: 1.5; }
+.omie-restrictions-table-wrap { border: 1px solid #dce6eb; border-radius: 8px; }
+.omie-restrictions th { background: #f0f6f8; color: #25495b; font-size: .75rem; white-space: nowrap; }
+.omie-restrictions tbody tr:hover { background: #f8fbfc; }
+.omie-restrictions td { font-size: .81rem; }
+
+.omie-download-results-wrap { max-width: 100%; overflow-x: auto; border: 1px solid #dce6eb; border-radius: 8px; }
+.omie-download-results-table { width: 100%; min-width: 760px; border-collapse: collapse; }
+.omie-download-results-table th { padding: 9px 10px; background: #f0f6f8; color: #2c5264; font-size: .73rem; text-align: left; white-space: nowrap; }
+.omie-download-results-table td { padding: 9px 10px; border-top: 1px solid #e5edf0; color: #28485a; font-size: .8rem; vertical-align: top; }
+.omie-download-results-table tbody tr:hover { background: #f8fbfc; }
+.omie-download-results-table td:nth-child(7) { min-width: 230px; max-width: 440px; line-height: 1.4; overflow-wrap: anywhere; }
+.omie-result-status { padding: 5px 9px; font-size: .71rem; }
+.omie-result-status.procesado { background: #e8f5ec; color: #17633c; border-color: #b7d9c2; }
+.omie-result-status.sin_datos, .omie-result-status.omitido { background: #f1f4f6; color: #4b6170; border-color: #d9e1e6; }
+.omie-result-status.bloqueada, .omie-result-status.aplazada { background: #fff2df; color: #815011; border-color: #edce9a; }
+.omie-result-status.error { background: #fff0ed; color: #a33830; border-color: #ecc3bd; }
+.omie-download-feedback {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid #c9dbe3;
+  border-left: 4px solid #3a8aa2;
+  border-radius: 7px;
+  background: #f4f9fb;
+  color: #24495a;
+  font-size: .82rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.omie-download-feedback.error { border-color: #ecc7bf; border-left-color: #bd554c; background: #fff8f6; color: #853d36; }
+.omie-download-feedback.success { border-color: #bee0c8; border-left-color: #368d5b; background: #f2faf4; color: #285f3d; }
+
+@media (max-width: 760px) {
+  .omie-rule-status-grid { grid-template-columns: minmax(0, 1fr); }
+  .omie-download-command-grid .omie-control-panel > .omie-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .omie-download-status-panel { padding: 14px; }
+  .omie-download-status-head { align-items: flex-start; }
+  .omie-layout-c .omie-restrictions { padding: 14px; }
+  .omie-restrictions-filter label { width: 100%; justify-content: space-between; }
+}
+@media (max-width: 480px) {
+  .omie-download-command-grid .omie-control-panel > .omie-toolbar { grid-template-columns: minmax(0, 1fr); }
 }

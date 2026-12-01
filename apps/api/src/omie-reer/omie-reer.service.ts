@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { request as httpsRequest } from "node:https";
 import { OmieSiom2ClientService } from "../omie-siom2/omie-siom2-client.service";
+import { OmieExclusionDeferredError } from "../omie-siom2/omie-exclusion.service";
 import { PrismaService } from "../prisma/prisma.service";
 import {
   buildOmieReerConsumFileName,
@@ -228,6 +229,10 @@ export class OmieReerService {
       const hash = createHash("sha256").update(buffer).digest("hex");
       const rows = parseOmieReerOfficialXml(contenidoXml, downloaded.fileName);
       if (rows.length === 0) {
+        if (latest?.registros) {
+          return { message: "XML 9230 válido sin anotaciones; se conservan datos de una descarga anterior, sin reemplazarlos.",
+            download: latest };
+        }
         return {
           message: "REER oficial 9230 sin datos para la fecha/version/agente",
           download: await this.persistOfficialDownloadHeader({
@@ -284,23 +289,10 @@ export class OmieReerService {
         download: await this.getOfficialControlRowOrThrow(fecha, version, agente)
       };
     } catch (error) {
-      if (isOfficialNoDataError(error)) {
-        return {
-          message: "REER oficial 9230 sin datos para la fecha/version/agente",
-          download: await this.persistOfficialDownloadHeader({
-            fecha,
-            version,
-            agente,
-            estado: OmieDownloadEstado.SIN_DATOS,
-            registros: 0,
-            ficheroOrigen: `9230_${formatDateCompact(fecha)}.${version}.xml`,
-            hashFichero: createHash("sha256").update(`${fechaIso}:${version}:${agente}:SIN_DATOS`).digest("hex"),
-            contenidoXml: null,
-            fechaDescarga,
-            mensajeError: error instanceof Error ? error.message : String(error)
-          })
-        };
-      }
+      if (error instanceof OmieExclusionDeferredError) throw error;
+      // A missing downloadable XML may be a Fault or an unexpected response.
+      // No catch-path can establish a valid empty 9230 result.
+      if (latest && latest.estado !== OmieDownloadEstado.ERROR) throw error;
       return {
         message: "Error descargando REER oficial 9230",
         download: await this.persistOfficialDownloadHeader({
@@ -627,22 +619,6 @@ function normalizeAgente(value: string | undefined) {
     throw new BadRequestException("El agente REER oficial no tiene un formato valido.");
   }
   return agente.toUpperCase();
-}
-
-function isOfficialNoDataError(error: unknown) {
-  const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-  if (message.includes("no existe la consulta")) {
-    return false;
-  }
-  return (
-    message.includes("no devolvio un xml descargable") ||
-    message.includes("no devolvió un xml descargable") ||
-    message.includes("sin datos") ||
-    message.includes("no contiene anotaciones") ||
-    message.includes("version inexistente") ||
-    message.includes("versión inexistente") ||
-    message.includes("documento no disponible")
-  );
 }
 
 function formatDateCompact(value: Date) {

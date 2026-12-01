@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildAutomationDownloadDates, buildDailyBulkTasks } from "./omie-descargas.service";
+import { buildAutomationDownloadDates, buildDailyBulkTasks, claimDownloadIdForResult, OmieDescargasService } from "./omie-descargas.service";
 import { mapIncrementos, OmieProgramasService } from "../omie-programas/omie-programas.service";
 
 void describe("omie descargas automatizacion", () => {
+  void it("no intenta guardar el identificador compuesto REER en la columna UUID de reclamaciones", () => {
+    assert.equal(claimDownloadIdForResult("9230", "reer-official:2026-11-18:1:STROM"), undefined);
+    const id = "8360bf7d-0235-4278-b849-8bdbf0c4a143";
+    assert.equal(claimDownloadIdForResult("5302", id), id);
+    assert.throws(() => claimDownloadIdForResult("5608", "reer-official:2026-11-18:1:STROM"), /incompatible/);
+  });
   void it("incluye PVD y PHF de compra y venta una sola vez por unidad, con precios compartidos", () => {
     const tasks = buildDailyBulkTasks("2026-10-16");
     const programs = tasks.filter((item) => item.modulo === "Programas");
@@ -45,7 +51,9 @@ void describe("omie descargas automatizacion", () => {
     const client = { ejecutarConsultaEncolumnada: async (code: string, params: Record<string, string>) => {
       assert.equal(code, "5219");
       assert.deepEqual(params, { UOfertante: "STROC01", Fecha: "2026-10-29", UMedida: "P" });
-      return { filas: [{ Periodo: "1", Inc1: "0", Inc2: "39,2", Inc3: "0" }], xml: "<result/>" };
+      return { statusCode: 200, serviceName: "ServicioEjecucionConsultaEncolumnada",
+        filas: [{ Periodo: "1", Inc1: "0", Inc2: "39,2", Inc3: "0" }],
+        xml: `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" xmlns:o="http://www.omel.es/Schemas"><s:Body><o:ServicioEjecucionConsultaEncolumnadaResponse><o:EjecucionConsultaEncolumnada><o:RespuestaEjecucionConsultaEncolumnada><o:CodConsulta v="5219"/><o:Parametros><o:Fec n="Fecha" v="2026-10-29"/><o:Uni n="UOfertante" v="STROC01"/><o:Med n="UMedida" v="P"/></o:Parametros><o:Fila><o:Num n="Periodo" v="1"/></o:Fila></o:RespuestaEjecucionConsultaEncolumnada></o:EjecucionConsultaEncolumnada></o:ServicioEjecucionConsultaEncolumnadaResponse></s:Body></s:Envelope>` };
     } };
     const result = await new OmieProgramasService(prisma as never, client as never).sincronizarIncrementos("2026-10-29");
     assert.equal(result.download.estado, "PROCESADO");
@@ -63,5 +71,21 @@ void describe("omie descargas automatizacion", () => {
       "2026-06-30",
       "2026-06-29"
     ]);
+  });
+
+  void it("solo una instancia reclama una sesion automatica compartida", async () => {
+    let lastRunKey: string | null = null;
+    const prisma = { omieAutomationConfig: { updateMany: async ({ where, data }: any) => {
+      const eligible = where.OR.some((condition: any) => condition.lastRunKey === null ? lastRunKey === null : lastRunKey !== condition.lastRunKey.not);
+      if (!eligible) return { count: 0 };
+      lastRunKey = data.lastRunKey;
+      return { count: 1 };
+    } } };
+    const first = new OmieDescargasService(prisma as never, {} as never, {} as never, {} as never, {} as never);
+    const second = new OmieDescargasService(prisma as never, {} as never, {} as never, {} as never, {} as never);
+    assert.deepEqual(await Promise.all([
+      first.tryClaimAutomationRun("2026-11-12-06:00"),
+      second.tryClaimAutomationRun("2026-11-12-06:00")
+    ]), [true, false]);
   });
 });

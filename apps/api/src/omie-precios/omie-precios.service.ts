@@ -1,7 +1,12 @@
 import { BadGatewayException, Injectable } from "@nestjs/common";
 import { OmieDownloadEstado, OmieTipoPrecio, Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
+import { DOMParser } from "@xmldom/xmldom";
+import type { Element as XmlElement } from "@xmldom/xmldom";
 import { normalizeOmieEnergiaSesion } from "../omie-siom2/omie-energia";
+import { OmieExclusionDeferredError } from "../omie-siom2/omie-exclusion.service";
+import { recordOmieDownloadAttempt } from "../omie-siom2/omie-download-attempt";
+import { validateEncolumnadaExecution, type OmieKnownNotice } from "../omie-siom2/omie-encolumnada-validation";
 import { OmieSiom2ClientService } from "../omie-siom2/omie-siom2-client.service";
 import type {
   OmieConsultaEncolumnadaColumna,
@@ -9,6 +14,7 @@ import type {
   OmieConsultaEncolumnadaResult
 } from "../omie-siom2/omie-siom2.types";
 import { PrismaService } from "../prisma/prisma.service";
+import { attachOmieDownloadId, fencedTransaction, fencedWrite } from "../omie-descargas/omie-download-claim.service";
 
 const DEFAULT_VERSION = 1;
 const OMIE_PRECIO_MD_CODIGO = "5202";
@@ -212,15 +218,47 @@ export class OmiePreciosService {
       };
     }
 
+    const previous = await this.findLatestDownload(key);
     const download = await this.prepareDownload(key);
+    await attachOmieDownloadId(download.id);
+    const attemptStartedAt = new Date();
 
     try {
       const result = await this.ejecutarConsulta(key);
+      const notice = validatePrecioExecution(result, key.tipoPrecio === OmieTipoPrecio.MD ? OMIE_PRECIO_MD_CODIGO : key.tipoPrecio === OmieTipoPrecio.MI ? OMIE_PRECIO_MI_CODIGO : OMIE_PRECIO_XBID_CODIGO,
+        key.tipoPrecio === OmieTipoPrecio.MD ? "FechaCasacion" : "Fecha", formatDateOnly(key.fechaPrograma), key.sesion);
       const fechaDescarga = new Date();
+      if (notice) {
+        const reason = notice.kind === "SIN_DATOS"
+          ? `OMIE 5603 (${notice.code}): aun no hay precios disponibles para la sesion ${key.sesion}; puede revisarse mas adelante.`
+          : `OMIE 5603 (${notice.code}): sesion ${key.sesion} no definida para esa fecha; no aplica a esta consulta.`;
+        await recordOmieDownloadAttempt({ kind: "precios", downloadId: download.id, startedAt: attemptStartedAt,
+          outcome: "KNOWN_NOTICE", reason, previousDownloadAt: previous?.registros ? previous.fechaDescarga : null });
+        if (previous?.registros) {
+          return { message: `${reason} Se conservan datos de una descarga anterior, sin reemplazarlos.`,
+            download: serializePriceDownload(previous), precios: await this.obtenerPrecios(params.fecha) };
+        }
+        const noted = await fencedWrite(this.prisma, (tx) => tx.omiePriceDownload.update({ where: { id: download.id }, data: {
+          estado: OmieDownloadEstado.SIN_DATOS, registros: 0, hashContenido: null,
+          mensajeError: reason, fechaDescarga
+        } }));
+        return { message: reason, download: serializePriceDownload(noted), precios: await this.obtenerPrecios(params.fecha) };
+      }
       const periodos = mapPrecioPeriodos(params.fecha, key.tipoPrecio, result);
+      if (periodos.length === 0 && previous?.registros) {
+        await recordOmieDownloadAttempt({ kind: "precios", downloadId: download.id, startedAt: attemptStartedAt,
+          outcome: "EMPTY_PRESERVED", previousDownloadAt: previous.fechaDescarga,
+          reason: "Respuesta vacía válida; los datos anteriores no han sido reemplazados." });
+        const restored = await fencedWrite(this.prisma, (tx) => tx.omiePriceDownload.update({ where: { id: download.id }, data: {
+          estado: previous.estado, registros: previous.registros, fechaDescarga: previous.fechaDescarga,
+          hashContenido: previous.hashContenido, mensajeError: previous.mensajeError
+        } }));
+        return { message: "Respuesta vacía válida; se conservan datos de una descarga anterior, sin reemplazarlos.",
+          download: serializePriceDownload(restored), precios: await this.obtenerPrecios(params.fecha) };
+      }
       const hashContenido = createHash("sha256").update(result.xml || JSON.stringify(result.filas ?? [])).digest("hex");
 
-      const processedDownload = await this.prisma.$transaction(async (tx) => {
+      const processedDownload = await fencedTransaction(this.prisma, async (tx) => {
         await tx.omiePrice.deleteMany({ where: buildPriceWhere(key) });
         if (periodos.length > 0) {
           await tx.omiePrice.createMany({
@@ -255,14 +293,29 @@ export class OmiePreciosService {
         precios: await this.obtenerPrecios(params.fecha)
       };
     } catch (error) {
+      if (error instanceof OmieExclusionDeferredError) {
+        await fencedWrite(this.prisma, (tx) => tx.omiePriceDownload.update({ where: { id: download.id }, data: {
+          estado: previous?.estado ?? OmieDownloadEstado.PENDIENTE,
+          fechaDescarga: previous?.fechaDescarga ?? download.fechaDescarga,
+          registros: previous?.registros ?? 0,
+          hashContenido: previous?.hashContenido ?? null,
+          mensajeError: previous?.mensajeError ?? (previous ? null : error.message)
+        } }));
+        throw error;
+      }
       const message = error instanceof Error ? error.message : String(error);
-      await this.prisma.omiePriceDownload.update({
+      await fencedWrite(this.prisma, (tx) => tx.omiePriceDownload.update({
         where: { id: download.id },
         data: {
-          estado: OmieDownloadEstado.ERROR,
-          mensajeError: message.slice(0, 4000)
+          estado: previous?.registros ? previous.estado : OmieDownloadEstado.ERROR,
+          fechaDescarga: previous?.registros ? previous.fechaDescarga : download.fechaDescarga,
+          registros: previous?.registros ?? 0,
+          hashContenido: previous?.registros ? previous.hashContenido : null,
+          mensajeError: previous?.registros ? previous.mensajeError : message.slice(0, 4000)
         }
-      });
+      }));
+      await recordOmieDownloadAttempt({ kind: "precios", downloadId: download.id, startedAt: attemptStartedAt,
+        outcome: "ERROR", reason: message, previousDownloadAt: previous?.fechaDescarga });
       throw new BadGatewayException(message || "Error sincronizando precios OMIE.");
     }
   }
@@ -307,26 +360,17 @@ export class OmiePreciosService {
   private async prepareDownload(key: PriceDownloadKey) {
     const current = await this.findLatestDownload(key);
     const fechaDescarga = new Date();
-    if (current) {
-      return this.prisma.omiePriceDownload.update({
-        where: { id: current.id },
-        data: {
-          estado: OmieDownloadEstado.DESCARGANDO,
-          fechaDescarga,
-          registros: 0,
-          hashContenido: null,
-          mensajeError: null
-        }
-      });
-    }
+    // An existing valid row stays intact while the new HTTP attempt is pending.
+    // The claim row carries RUNNING; a crash must not erase prior metadata.
+    if (current) return current;
 
-    return this.prisma.omiePriceDownload.create({
+    return fencedWrite(this.prisma, (tx) => tx.omiePriceDownload.create({
       data: {
         ...key,
         fechaDescarga,
         estado: OmieDownloadEstado.DESCARGANDO
       }
-    });
+    }));
   }
 
   private async findLatestDownload(key: PriceDownloadKey, estado?: OmieDownloadEstado) {
@@ -367,9 +411,6 @@ function mapPrecioPeriodos(fecha: string, tipoPrecio: OmieTipoPrecio, result: Om
   const pivot = mapPivotPriceRows(fecha, filas);
   const periodos = direct.length > 0 ? direct : pivot;
   if (periodos.length === 0) {
-    if (filas.some(hasPriceColumn)) {
-      return [];
-    }
     const columnas = result.columnas?.map((column) => column.nombre).join(", ") || Object.keys(filas[0] ?? {}).join(", ");
     throw new Error(`No se ha podido identificar el campo de precio para ${tipoPrecio}. Columnas recibidas: ${columnas}`);
   }
@@ -380,6 +421,41 @@ function mapPrecioPeriodos(fecha: string, tipoPrecio: OmieTipoPrecio, result: Om
   }
   const sorted = [...unique.values()].sort((left, right) => left.periodo - right.periodo);
   return shouldExpandHourlyMdPrices(fecha, tipoPrecio, sorted) ? expandHourlyMdPrices(fecha, sorted) : sorted;
+}
+
+export function validatePrecioExecution(result: OmieConsultaEncolumnadaResult, code: string, dateParameter: string, date: string, session?: string | null): OmieKnownNotice | null {
+  const notice = validateEncolumnadaExecution(result, code, { [dateParameter]: date, ...(session ? { Sesion: session } : {}) });
+  if (result.statusCode !== 200) throw new Error(`Consulta ${code}: HTTP ${result.statusCode}.`);
+  const errors: string[] = [];
+  const document = new DOMParser({ onError: (level, message) => { if (level !== "warning") errors.push(message); } })
+    .parseFromString(result.xml, "text/xml");
+  if (errors.length || !document.documentElement) throw new Error(`Consulta ${code}: XML de respuesta no válido.`);
+  const all = Array.from(document.getElementsByTagName("*"));
+  if (all.some((element) => element.localName === "Fault")) throw new Error(`Consulta ${code}: SOAP Fault.`);
+  const body = all.find((element) => element.localName === "Body" && element.namespaceURI === "http://schemas.xmlsoap.org/soap/envelope/");
+  const service = body && Array.from(body.childNodes).find((node) => node.nodeType === 1 && node.localName === "ServicioEjecucionConsultaEncolumnadaResponse");
+  const response = service && Array.from((service as unknown as XmlElement).getElementsByTagName("*"))
+    .find((element) => element.localName === "RespuestaEjecucionConsultaEncolumnada" && element.namespaceURI === "http://www.omel.es/Schemas");
+  if (!response) throw new Error(`Consulta ${code}: respuesta SIOM2 inesperada.`);
+  const elements = Array.from(response.getElementsByTagName("*"));
+  if (elements.some((element) => /^Error(?:$|[A-Z])/.test(element.localName ?? "") || element.localName === "Fault")) {
+    throw new Error(`Consulta ${code}: error interno en la respuesta SIOM2.`);
+  }
+  const returnedCode = Array.from(response.childNodes).find((node) => node.nodeType === 1 && (node as unknown as XmlElement).localName === "CodConsulta");
+  if ((returnedCode as unknown as XmlElement | undefined)?.getAttribute("v") !== code) throw new Error(`Consulta ${code}: código de respuesta incoherente.`);
+  const parameters = elements.find((element) => element.localName === "Parametros");
+  const returnedDate = parameters && Array.from(parameters.getElementsByTagName("*"))
+    .find((element) => element.getAttribute("n") === dateParameter)?.getAttribute("v");
+  if (returnedDate !== date) throw new Error(`Consulta ${code}: parámetro ${dateParameter} incoherente.`);
+  // RespuestaEjecucionConsultaEncolumnada.xsd v1.3 makes Agregados and Fila optional.
+  // A response with only CodConsulta and Parametros is a valid empty execution.
+  const unexpected = Array.from(response.childNodes).find((node) => node.nodeType === 1 &&
+    !["CodConsulta", "Parametros", "Agregados", "Fila", "Respuesta"].includes((node as unknown as XmlElement).localName ?? ""));
+  if (unexpected) throw new Error(`Consulta ${code}: estructura de resultados inesperada.`);
+  if (elements.some((element) => element.localName === "Fila") && !result.filas?.length) {
+    throw new Error(`Consulta ${code}: hay filas XML que el parser no ha extraído.`);
+  }
+  return notice;
 }
 
 function mapDirectPriceRows(fecha: string, filas: OmieConsultaEncolumnadaFila[]): PrecioPeriodo[] {
@@ -426,10 +502,6 @@ function readPriceCell(fila: OmieConsultaEncolumnadaFila) {
   }
   const entry = Object.entries(fila).find(([key]) => looksLikePriceColumn(key) && !looksLikePortugalPriceColumn(key));
   return entry?.[1];
-}
-
-function hasPriceColumn(fila: OmieConsultaEncolumnadaFila) {
-  return Object.keys(fila).some((key) => looksLikePriceColumn(key) && !looksLikePortugalPriceColumn(key));
 }
 
 function looksLikePriceColumn(key: string) {

@@ -1,5 +1,9 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { ConflictException, Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { OmieDescargasService } from "./omie-descargas.service";
+import type { OmieDownloadExecuteRequest } from "./omie-descargas.service";
+import { OmieDeferredDownloadService } from "./omie-deferred-download.service";
+import { OmieEnvironmentService } from "../omie-siom2/omie-environment.service";
+import { OmieExclusionDeferredError } from "../omie-siom2/omie-exclusion.service";
 
 const SCHEDULER_INTERVAL_MS = 60_000;
 
@@ -9,7 +13,8 @@ export class OmieDescargasSchedulerService implements OnModuleInit, OnModuleDest
   private timer?: NodeJS.Timeout;
   private running = false;
 
-  constructor(private readonly omieDescargasService: OmieDescargasService) {}
+  constructor(private readonly omieDescargasService: OmieDescargasService, private readonly environment: OmieEnvironmentService,
+    private readonly deferred: OmieDeferredDownloadService) {}
 
   onModuleInit() {
     this.timer = setInterval(() => void this.tick(), SCHEDULER_INTERVAL_MS);
@@ -32,20 +37,42 @@ export class OmieDescargasSchedulerService implements OnModuleInit, OnModuleDest
     try {
       const config = await this.omieDescargasService.obtenerAutomatizacion();
       const runKey = `${madridTime.date}-${madridTime.time}`;
-      if (!config.active || config.lastRunKey === runKey || !config.sessions.includes(madridTime.time)) {
-        return;
-      }
-
-      this.logger.log(`Iniciando automatismo OMIE ${madridTime.time}: ${config.daysBack} dias, modo forzado.`);
+      if (!config.active) return;
+      await this.runDeferred();
+      if (!config.sessions.includes(madridTime.time)) return;
+      const active = this.environment.requireProfile().environment;
+      if (!(await this.omieDescargasService.tryClaimAutomationRun(runKey))) return;
+      this.logger.log(`Iniciando automatismo OMIE ${active} ${madridTime.time}: ${config.daysBack} dias, modo forzado.`);
       const result = await this.omieDescargasService.ejecutarAutomatizacion(madridTime.time, config.daysBack);
-      await this.omieDescargasService.markAutomationRun(runKey);
-      this.logger.log(
-        `Automatismo OMIE ${madridTime.time} finalizado: ${result.totalConsultasEjecutadas} ejecutadas, ${result.procesadas} procesadas, ${result.errores} errores.`
-      );
+      this.logger.log(`Automatismo OMIE ${active} ${madridTime.time} finalizado: ${result.totalConsultasEjecutadas} ejecutadas, ${result.procesadas} procesadas, ${result.errores} errores.`);
     } catch (error) {
       this.logger.error(`Error en automatismo OMIE: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       this.running = false;
+    }
+  }
+
+  private async runDeferred() {
+    for (let index = 0; index < 20; index += 1) {
+      const config = await this.omieDescargasService.obtenerAutomatizacion();
+      if (!config.active) return;
+      const task = await this.deferred.claimDue();
+      if (!task) return;
+      const heartbeat = setInterval(() => void this.deferred.extendClaim(task.id).catch(() =>
+        this.logger.error(`No se pudo prolongar la tarea OMIE aplazada ${task.id}.`)), 30_000);
+      try {
+        const response = await this.omieDescargasService.ejecutarDescarga(task.request as unknown as OmieDownloadExecuteRequest, { force: true });
+        if (response.download.estado === "ERROR") await this.deferred.fail(task.id, response.download.mensajeError ?? "Descarga OMIE fallida.");
+        else await this.deferred.finish(task.id);
+      } catch (error) {
+        if (error instanceof OmieExclusionDeferredError) await this.deferred.defer(task.id, error.nextAllowedAt);
+        else if (error instanceof ConflictException) {
+          const state = error.getResponse() as { operationId?: string; status?: string };
+          if (state.status === "RUNNING") await this.deferred.coalesce(task.id, state.operationId ?? "desconocida");
+          else await this.deferred.fail(task.id, "Descarga equivalente interrumpida; requiere revisión manual.");
+        }
+        else await this.deferred.fail(task.id, error);
+      } finally { clearInterval(heartbeat); }
     }
   }
 }

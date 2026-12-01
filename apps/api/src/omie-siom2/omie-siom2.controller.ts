@@ -21,6 +21,11 @@ export class OmieSiom2Controller {
     return this.omieSiom2ClientService.consultaDatosUsuario();
   }
 
+  @Get("minimums/:codigo")
+  async minimumStatus(@Param("codigo") codigo: string) {
+    return this.omieSiom2ClientService.minimumStatus(codigo);
+  }
+
   @Get("fecha-hora")
   async consultaFechaHora() {
     return this.omieSiom2ClientService.consultaFechaHora();

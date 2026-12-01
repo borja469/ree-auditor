@@ -1503,6 +1503,172 @@ model EsiosIndicator {
   @@map("esios_indicators")
 }
 
+model OmieDeferredDownload {
+  id           String    @id @default(uuid()) @db.Uuid
+  environment  String    @db.VarChar(4)
+  requestKey   String    @map("request_key") @db.VarChar(64)
+  request      Json
+  runAfter     DateTime  @map("run_after")
+  status       String    @default("PENDING") @db.VarChar(12)
+  claimUntil   DateTime? @map("claim_until")
+  attempts     Int       @default(0)
+  lastError    String?   @map("last_error") @db.VarChar(500)
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  @@unique([environment, requestKey])
+  @@index([environment, status, runAfter])
+  @@map("omie_deferred_downloads")
+}
+
+model OmieDownloadClaim {
+  environment String   @db.VarChar(4)
+  identityKey String   @map("identity_key") @db.VarChar(64)
+  agent       String   @db.VarChar(100)
+  code        String   @db.VarChar(16)
+  parameters  Json
+  operationId String   @map("operation_id") @db.Uuid
+  ownerToken  String   @map("owner_token") @db.Uuid
+  status      String   @db.VarChar(16)
+  leaseUntil  DateTime @map("lease_until")
+  downloadId  String?  @map("download_id") @db.Uuid
+  startedAt   DateTime @map("started_at")
+  finishedAt  DateTime? @map("finished_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@id([environment, identityKey])
+  @@index([environment, status, leaseUntil])
+  @@map("omie_download_claims")
+}
+
+model OmieSiom2CatalogConfig {
+  environment String   @db.VarChar(4)
+  code        String   @db.VarChar(16)
+  item        Json?
+  originalBody Bytes?  @map("original_body")
+  obtainedAt  DateTime? @map("obtained_at")
+  invalidatedAt DateTime? @map("invalidated_at")
+  leaseToken  String?  @map("lease_token") @db.Uuid
+  leaseUntil  DateTime? @map("lease_until")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@id([environment, code])
+  @@map("omie_siom2_catalog_configs")
+}
+
+model OmieSiom2MinimumSnapshot {
+  environment String   @id @db.VarChar(4)
+  obtainedAt  DateTime @map("obtained_at")
+  originalBody Bytes   @map("original_body")
+  contentType String?  @map("content_type") @db.VarChar(200)
+  refreshLeaseUntil DateTime? @map("refresh_lease_until")
+  refreshToken String? @map("refresh_token") @db.Uuid
+  refreshFailedAt DateTime? @map("refresh_failed_at")
+  refreshError String? @map("refresh_error") @db.VarChar(500)
+  invalidatedAt DateTime? @map("invalidated_at")
+  invalidReason String? @map("invalid_reason") @db.VarChar(200)
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("omie_siom2_minimum_snapshots")
+}
+
+model OmieSiom2RefreshAttempt {
+  id            String   @id @default(uuid()) @db.Uuid
+  environment   String   @db.VarChar(4)
+  operationId   String?  @map("operation_id") @db.Uuid
+  receivedAt    DateTime @default(now()) @map("received_at")
+  statusCode    Int      @map("status_code")
+  contentType   String?  @map("content_type") @db.VarChar(200)
+  contentEncoding String? @map("content_encoding") @db.VarChar(100)
+  originalBody  Bytes    @map("original_body")
+  acceptedAt    DateTime? @map("accepted_at")
+  validationError String? @map("validation_error") @db.VarChar(500)
+
+  @@index([environment, receivedAt])
+  @@map("omie_siom2_refresh_attempts")
+}
+
+model OmieSiom2RetryBarrier {
+  environment String @id @db.VarChar(4)
+  blockedUntil DateTime @map("blocked_until")
+  reason String? @db.VarChar(200)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("omie_siom2_retry_barriers")
+}
+
+model OmieSiom2MinimumRule {
+  environment String   @db.VarChar(4)
+  code        String   @db.VarChar(20)
+  title       String?  @db.Text
+  accessType  String?  @map("access_type") @db.VarChar(20)
+  agentMs     Int      @map("agent_ms")
+  certMs      Int      @map("cert_ms")
+  obtainedAt  DateTime @map("obtained_at")
+
+  @@id([environment, code])
+  @@map("omie_siom2_minimum_rules")
+}
+
+model OmieSiom2MinimumGate {
+  environment  String   @db.VarChar(4)
+  code         String   @db.VarChar(20)
+  scope        String   @db.VarChar(10)
+  identityHash String   @map("identity_hash") @db.VarChar(64)
+  blockedUntil DateTime @map("blocked_until")
+  pendingUntil DateTime? @map("pending_until")
+  anchorAt     DateTime @map("anchor_at")
+  pendingToken String?  @map("pending_token") @db.Uuid
+
+  @@id([environment, code, scope, identityHash])
+  @@map("omie_siom2_minimum_gates")
+}
+
+model OmieSiom2ExclusionSnapshot {
+  environment       String   @id @db.VarChar(4)
+  obtainedAt        DateTime @map("obtained_at")
+  originalBody      Bytes    @map("original_body")
+  contentType       String?  @map("content_type") @db.VarChar(200)
+  contentEncoding   String?  @map("content_encoding") @db.VarChar(100)
+  refreshLeaseUntil DateTime? @map("refresh_lease_until")
+  refreshToken      String?  @map("refresh_token") @db.Uuid
+  refreshFailedAt   DateTime? @map("refresh_failed_at")
+  refreshError      String?  @map("refresh_error") @db.VarChar(500)
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@map("omie_siom2_exclusion_snapshots")
+}
+
+model OmieSiom2ExclusionRule {
+  id          String   @id @default(uuid()) @db.Uuid
+  environment String   @db.VarChar(4)
+  code        String   @db.VarChar(20)
+  title       String?  @db.Text
+  hourStart   String   @map("hora_ini") @db.Text
+  hourEnd     String   @map("hora_fin") @db.Text
+  accessType  String   @map("tipo_acceso") @db.Text
+  obtainedAt  DateTime @map("obtained_at")
+
+  @@index([environment, code])
+  @@map("omie_siom2_exclusion_rules")
+}
+
+model OmieSiom2ExclusionAttempt {
+  id              String   @id @default(uuid()) @db.Uuid
+  environment     String   @db.VarChar(4)
+  operationId     String?  @map("operation_id") @db.Uuid
+  receivedAt      DateTime @default(now()) @map("received_at")
+  statusCode      Int      @map("status_code")
+  contentType     String?  @map("content_type") @db.VarChar(200)
+  contentEncoding String?  @map("content_encoding") @db.VarChar(100)
+  originalBody    Bytes    @map("original_body")
+  acceptedAt      DateTime? @map("accepted_at")
+  validationError String?  @map("validation_error") @db.VarChar(500)
+
+  @@index([environment, receivedAt])
+  @@map("omie_siom2_exclusion_attempts")
+}
+
 model EsiosIndicatorValue {
   id          BigInt         @id @default(autoincrement())
   indicatorId Int           @map("indicator_id")

@@ -170,6 +170,8 @@ Nota: el bootstrap actual de la API escucha en `0.0.0.0`. Si se quiere binding r
 
 Instalacion del servicio recomendado:
 
+El siguiente `AppEnvironmentExtra` es solo un ejemplo para una instalacion nueva. En un servicio existente, `nssm set ... AppEnvironmentExtra` sustituye la lista completa. Para actualizar OMIE, conserve todas las variables actuales y anada o cambie solo las claves necesarias desde `nssm edit ree-auditor-api` o desde el mecanismo de carga de variables que use esa instalacion. Si existe un TXT de configuracion, haga una copia y edite sus lineas existentes; compruebe que el servicio realmente lo carga. No copie `.env.production.example` encima del fichero de PRO.
+
 ```powershell
 $nssm = 'C:\Tools\nssm\nssm.exe'
 & $nssm install ree-auditor-api 'C:\Program Files\nodejs\node.exe' 'D:\ree-auditor\app\apps\api\dist\main.js'

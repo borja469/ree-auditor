@@ -1,11 +1,14 @@
 ﻿import { useMemo } from "react";
-import { BarChart3, Clock3, Download, Eye, FileDown, RotateCw, Search, TrendingUp } from "lucide-react";
+import { useEffect, useState } from "react";
+import { BarChart3, Clock3, Download, Eye, FileDown, PauseCircle, RotateCw, Search, ShieldCheck, TrendingUp } from "lucide-react";
 import { TechnicalDataTable } from "../../../components/technical-data-table/TechnicalDataTable";
 import type { RowQuality, TechnicalColumn } from "../../../components/technical-data-table/TechnicalDataTableTypes";
 import { normalizeOmieSesionInput } from "../../../app-shell/AppState";
-import type { OmieAutomationConfig, OmieAutomationRunResponse, OmieDailyBulkDownloadResponse, OmieDownloadCodigo, OmieDownloadControlFilters, OmieDownloadControlRow, OmieDownloadDetail, OmieDownloadDocumentType, OmieDownloadEstado, OmieDownloadExecuteRequest, OmieDownloadModulo } from "../../../api";
+import { getOmieMinimumStatus, type OmieMinimumStatus } from "../../../api";
+import type { OmieAutomationConfig, OmieAutomationRunResponse, OmieDailyBulkDownloadResponse, OmieDownloadCodigo, OmieDownloadControlFilters, OmieDownloadControlRow, OmieDownloadDetail, OmieDownloadDocumentType, OmieDownloadEstado, OmieDownloadExecuteRequest, OmieDownloadModulo, OmieEnvironmentStatus } from "../../../api";
 import { formatDateTime } from "../../ree-losses/ReeLossesHelpers";
 import { LoadStatusBadge, PanelTitle, formatFullDate, formatNumber } from "../../shared/RestoredModuleCommon";
+import { OmieRestrictionsSection } from "./OmieRestrictionsSection";
 
 const AUTOMATION_HOUR_OPTIONS = Array.from({ length: 24 }, (_, index) => String(index).padStart(2, "0"));
 const AUTOMATION_MINUTE_OPTIONS = ["00", "15", "30", "45"];
@@ -13,6 +16,8 @@ const AUTOMATION_MINUTE_OPTIONS = ["00", "15", "30", "45"];
 type OmieDownloadControlProps = {
   descargas: OmieDownloadControlRow[];
   automationConfig?: OmieAutomationConfig;
+  environmentStatus?: OmieEnvironmentStatus;
+  feedback?: { tone: "error" | "info" | "success"; text: string };
   filters: OmieDownloadControlFilters;
   draft: OmieDownloadExecuteRequest;
   detail?: OmieDownloadDetail;
@@ -38,6 +43,8 @@ type OmieDownloadControlProps = {
 export function OmieDescargasControlModule({
   descargas,
   automationConfig,
+  environmentStatus,
+  feedback,
   filters,
   draft,
   detail,
@@ -62,6 +69,16 @@ export function OmieDescargasControlModule({
   const selectedDetail = detail;
   const historyColumns = useMemo(() => buildOmieDownloadHistoryColumns(onShowDetail, onReprocess, onRedownload), [onReprocess, onRedownload, onShowDetail]);
   const selectedMode = draft.codigoOmie;
+  const [minimumStatus, setMinimumStatus] = useState<OmieMinimumStatus>();
+  useEffect(() => {
+    let active = true;
+    const read = () => { void getOmieMinimumStatus(selectedMode).then((status) => {
+      if (active) setMinimumStatus(status);
+    }).catch(() => { if (active) setMinimumStatus(undefined); }); };
+    read();
+    const timer = window.setInterval(read, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [selectedMode]);
   const requiresSesion = selectedMode === "5608" || selectedMode === "5603";
   const requiresRange = selectedMode === "4121";
   const requiresOfficialReer = selectedMode === "9230";
@@ -80,6 +97,10 @@ export function OmieDescargasControlModule({
     lastRunKey: null,
     lastRunAt: null
   };
+  const selectedStatus = minimumStatus?.code === selectedMode ? minimumStatus : undefined;
+  const exclusion = selectedStatus?.exclusion;
+  const exclusionUntil = exclusion?.nextAllowedAt && new Date(exclusion.nextAllowedAt).getTime() > Date.now() ? exclusion.nextAllowedAt : null;
+  const minimumUntil = selectedStatus?.nextAllowedAt && new Date(selectedStatus.nextAllowedAt).getTime() > Date.now() ? selectedStatus.nextAllowedAt : null;
 
   function updateDraft(patch: Partial<OmieDownloadExecuteRequest>) {
     onDraftChange({ ...draft, ...patch });
@@ -97,6 +118,39 @@ export function OmieDescargasControlModule({
 
   return (
     <div className="omie-layout omie-layout-c">
+      <div className="panel omie-download-status-panel" role="status">
+        <div className="omie-download-status-head">
+          <div>
+            <span className="omie-download-status-eyebrow">Conexión OMIE</span>
+            <strong>Entorno <span className={`omie-env-pill ${environmentStatus?.active === "TEST" ? "test" : environmentStatus?.active === "PROD" ? "prod" : "missing"}`}>{environmentStatus?.active ?? "SIN CONFIGURAR"}</span></strong>
+            <small>{environmentStatus?.missing.length ? `Conexión bloqueada: falta ${environmentStatus.missing.join(", ")}.` : "Perfil fijado al arrancar la API"}</small>
+          </div>
+          <span className={`omie-automation-pill ${automation.active ? "active" : "paused"}`}>{automation.active ? <ShieldCheck size={15} /> : <PauseCircle size={15} />}{automation.active ? "Automatización activa" : "Automatización pausada"}</span>
+        </div>
+        <div className="omie-rule-status-grid">
+          <div className={`omie-rule-status ${!selectedStatus ? "loading" : exclusionUntil || exclusion?.refreshState === "failed" ? "blocked" : exclusion?.rulesStale ? "stale" : "clear"}`}>
+            <span className="omie-rule-code">8100 <small>Franjas de exclusión · consulta {selectedMode}</small></span>
+            <strong>{!selectedStatus ? "Comprobando control" : !exclusion?.enabled ? "Control desactivado" : exclusion?.refreshState === "failed" ? "Actualización fallida" : exclusionUntil ? "Franja activa" : exclusion?.rulesStale ? "Reglas caducadas" : "Sin franja activa"}</strong>
+            <p>{exclusion?.refreshState === "failed"
+              ? `Envíos bloqueados.${exclusion.refreshRetryAt ? ` Nuevo intento desde ${formatMadridDateTime(exclusion.refreshRetryAt)}.` : ""}`
+              : exclusionUntil
+                ? `La descarga manual se detiene. Próximo envío posible: ${formatMadridDateTime(exclusionUntil)}.`
+                : exclusion?.enabled && exclusion.rulesStale
+                  ? "Se actualizarán al solicitar la próxima descarga."
+                  : !selectedStatus ? "Leyendo el estado de la consulta seleccionada." : exclusion?.enabled ? "Se comprobará de nuevo antes del envío." : "Sin bloqueo horario configurado."}</p>
+          </div>
+          <div className={`omie-rule-status ${!selectedStatus ? "loading" : selectedStatus.refreshState === "failed" || !selectedStatus.configured ? "blocked" : minimumUntil || selectedStatus.rulesStale ? "stale" : "clear"}`}>
+            <span className="omie-rule-code">8101 <small>Tiempos mínimos · consulta {selectedMode}</small></span>
+            <strong>{!selectedStatus ? "Comprobando control" : selectedStatus.refreshState === "failed" ? "Actualización fallida" : !selectedStatus.configured ? "Regla no disponible" : minimumUntil ? "Espera de envío" : selectedStatus.rulesStale ? "Reglas caducadas" : selectedStatus.minimumSource === "NO_OMIE_RULE" ? "Sin mínimo publicado" : "Sin espera pendiente"}</strong>
+            <p>{selectedStatus?.refreshState === "failed"
+              ? `Envíos bloqueados.${selectedStatus.refreshRetryAt ? ` Nuevo intento desde ${formatMadridDateTime(selectedStatus.refreshRetryAt)}.` : ""}`
+              : minimumUntil
+                ? `${selectedStatus?.pendingResponse ? "Respuesta OMIE pendiente. " : ""}Próximo envío posible: ${formatMadridDateTime(minimumUntil)}.`
+                : selectedStatus?.rulesStale ? "Se consultará 8101 al solicitar la próxima descarga."
+                : !selectedStatus ? "Leyendo el estado de la consulta seleccionada." : selectedStatus.minimumSource === "NO_OMIE_RULE" ? "OMIE no incluye esta consulta en 8101. Se permitirá el envío tras comprobar las franjas 8100." : selectedStatus.configured ? "La reserva se comprobará antes del envío." : "El envío permanece bloqueado."}</p>
+          </div>
+        </div>
+      </div>
       <div className="omie-command-grid omie-download-command-grid">
         <div className="panel omie-control-panel">
           <PanelTitle icon={<BarChart3 size={18} />} title="OMIE Descargas" subtitle="Control 5302 / 5608 / 5219 / 5202 / 5603 / 4125 / 4121 / REER" />
@@ -249,8 +303,11 @@ export function OmieDescargasControlModule({
               Descargar día forzada
             </button>
           </div>
+          {feedback && <div className={`omie-download-feedback ${feedback.tone}`} role={feedback.tone === "error" ? "alert" : "status"}>{feedback.text}</div>}
         </div>
       </div>
+
+      <OmieRestrictionsSection />
 
       <div className="panel wide omie-compact-detail">
         <PanelTitle icon={<Clock3 size={18} />} title="Automatismo OMIE" subtitle={automation.active ? "Activo" : "Pausado"} />
@@ -321,8 +378,13 @@ export function OmieDescargasControlModule({
               <strong>{latestDailyBulkDownload.errores.toLocaleString("es-ES")}</strong>
               <small>{formatDurationMs(latestDailyBulkDownload.tiempoTotalMs)}</small>
             </div>
+            <div className="technical-kpi neutral">
+              <span>Exclusión 8100</span>
+              <strong>{latestDailyBulkDownload.bloqueadas.toLocaleString("es-ES")}</strong>
+              <small>{latestDailyBulkDownload.aplazadas.toLocaleString("es-ES")} aplazadas automáticamente</small>
+            </div>
           </div>
-          <div>
+          <div className="omie-download-results-wrap">
             <table className="omie-download-results-table">
               <thead>
                 <tr>
@@ -343,8 +405,8 @@ export function OmieDescargasControlModule({
                     <td>{item.modulo}</td>
                     <td>{item.consulta}</td>
                     <td>{item.uOfertante ?? "-"}</td>
-                    <td>{item.estado}</td>
-                    <td>{formatNumber(item.registros)}</td>
+                    <td><span className={`omie-result-status ${item.estado.toLowerCase()}`}>{formatDownloadResultStatus(item.estado)}</span></td>
+                    <td>{item.estado === "BLOQUEADA" || item.estado === "APLAZADA" ? "—" : formatNumber(item.registros)}</td>
                     <td>{item.mensaje}</td>
                     <td>{item.downloadId ?? "-"}</td>
                   </tr>
@@ -429,6 +491,15 @@ function formatAutomationLocalDateTime(value: string) {
   return match ? `${match[3]}/${match[2]} ${match[4]}:${match[5]}` : value;
 }
 
+function formatMadridDateTime(value: string) {
+  return `${new Intl.DateTimeFormat("es-ES", { timeZone: "Europe/Madrid", dateStyle: "short", timeStyle: "medium" }).format(new Date(value))} (Europe/Madrid)`;
+}
+
+function formatDownloadResultStatus(status: OmieDailyBulkDownloadResponse["resultados"][number]["estado"]) {
+  return ({ PROCESADO: "Procesado", SIN_DATOS: "Sin datos", ERROR: "Error", OMITIDO: "Omitido",
+    BLOQUEADA: "Bloqueada por 8100", APLAZADA: "Aplazada por 8100" } as const)[status];
+}
+
 function OmieDownloadDetailDialog({
   detail,
   loading,
@@ -444,7 +515,8 @@ function OmieDownloadDetailDialog({
 }) {
   const periodLabel = `${formatFullDate(detail.fechaPrograma)}${detail.fechaHasta ? ` - ${formatFullDate(detail.fechaHasta)}` : ""}`;
   const sessionLabel = detail.sesion ? `Sesión ${detail.sesion}` : "Sin sesión";
-  const hasError = Boolean(detail.mensajeError);
+  const hasError = detail.estado === "ERROR" && Boolean(detail.mensajeError);
+  const hasNotice = detail.estado === "SIN_DATOS" && Boolean(detail.mensajeError);
   const controlSummary = {
     id: detail.id,
     estado: detail.estado,
@@ -523,9 +595,9 @@ function OmieDownloadDetailDialog({
             </button>
           </div>
 
-          {hasError && (
-            <div className="omie-detail-error">
-              <strong>Error registrado</strong>
+          {(hasError || hasNotice) && (
+            <div className={`omie-detail-error${hasNotice ? " is-notice" : ""}`}>
+              <strong>{hasError ? "Error registrado" : "Aviso de OMIE"}</strong>
               <span>{detail.mensajeError}</span>
             </div>
           )}
@@ -640,7 +712,7 @@ function buildOmieDownloadHistoryColumns(
     },
     {
       id: "mensajeError",
-      label: "Error",
+      label: "Detalle",
       width: 180,
       filter: "text",
       visibility: "advanced",

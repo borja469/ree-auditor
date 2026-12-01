@@ -978,7 +978,7 @@ export type OmieDailyBulkDownloadItem = {
   consulta: string;
   sesion: string | null;
   uOfertante: "STROC01" | "STRRE01" | null;
-  estado: "PROCESADO" | "SIN_DATOS" | "ERROR" | "OMITIDO";
+  estado: "PROCESADO" | "SIN_DATOS" | "ERROR" | "OMITIDO" | "BLOQUEADA" | "APLAZADA";
   registros: number;
   mensaje: string;
   downloadId: string | null;
@@ -993,6 +993,8 @@ export type OmieDailyBulkDownloadResponse = {
   sinDatos: number;
   errores: number;
   omitidas: number;
+  bloqueadas: number;
+  aplazadas: number;
   tiempoTotalMs: number;
   resultados: OmieDailyBulkDownloadItem[];
 };
@@ -1004,6 +1006,14 @@ export type OmieAutomationConfig = {
   lastRunKey: string | null;
   lastRunAt: string | null;
   lastRunAtUtc?: string | null;
+};
+
+export type OmieEnvironmentStatus = {
+  active: "TEST" | "PROD" | null;
+  ready: boolean;
+  endpoint: string | null;
+  catalogPath: string | null;
+  missing: string[];
 };
 
 export type OmieAutomationRunResponse = {
@@ -1019,6 +1029,8 @@ export type OmieAutomationRunResponse = {
   sinDatos: number;
   errores: number;
   omitidas: number;
+  bloqueadas: number;
+  aplazadas: number;
   tiempoTotalMs: number;
   resultados: OmieDailyBulkDownloadResponse[];
 };
@@ -4296,6 +4308,57 @@ export async function executeOmieDescargaDiaria(fecha: string, force = false): P
 
 export async function getOmieAutomationConfig(): Promise<OmieAutomationConfig> {
   return getJson(`/omie/descargas/automatizacion`);
+}
+
+export async function getOmieEnvironment(): Promise<OmieEnvironmentStatus> {
+  return getJson("/omie/environment");
+}
+
+export type OmieMinimumStatus = {
+  environment: "TEST" | "PROD";
+  code: string;
+  configured: boolean;
+  minimumSource?: "OMIE_8101" | "LOCAL_CONTROL_FLOOR" | "NO_OMIE_RULE";
+  agentMs?: number;
+  certMs?: number;
+  obtainedAt?: string;
+  nextAllowedAt: string | null;
+  pendingResponse?: boolean;
+  rulesStale?: boolean;
+  refreshState?: "idle" | "updating" | "failed";
+  refreshRetryAt?: string | null;
+  refreshError?: string | null;
+  invalidReason?: string | null;
+  exclusion?: { enabled: boolean; configured?: boolean; snapshotAt?: string | null; rulesStale?: boolean;
+    nextAllowedAt?: string | null; refreshState?: "idle" | "updating" | "failed";
+    refreshRetryAt?: string | null; refreshError?: string | null };
+};
+
+export async function getOmieMinimumStatus(code: OmieDownloadCodigo): Promise<OmieMinimumStatus> {
+  return getJson(`/omie/minimums/${encodeURIComponent(code)}`);
+}
+
+export type OmieRestrictionSnapshot = {
+  environment: "TEST" | "PROD";
+  queryCode: "8100" | "8101";
+  readAtUtc: string;
+  obtainedAtUtc: string | null;
+  ageMs: number | null;
+  rowCount: number;
+  maxAgeSeconds: number | null;
+  policyState: "SIN_SNAPSHOT" | "SIN_POLITICA" | "VIGENTE" | "CADUCADO";
+  controlActive: boolean;
+  refreshActive: boolean;
+  refreshStatus: "DESACTIVADO" | "ACTUALIZANDO" | "ERROR_EN_PAUSA" | "ULTIMO_INTENTO_FALLIDO" | "EN_ESPERA";
+  localTimeZone: string | null;
+  omieTimeZone: null;
+  omieBoundaryPolicy: null;
+  rows: Array<{ code: string; title: string | null; hourStart: string; hourEnd: string; accessType: string } |
+    { code: string; title: string | null; agentMs: number; certMs: number }>;
+};
+
+export async function getOmieRestrictionSnapshot(code: "8100" | "8101"): Promise<OmieRestrictionSnapshot> {
+  return getJson(`/omie/restrictions/${code}`);
 }
 
 export async function saveOmieAutomationConfig(config: Partial<OmieAutomationConfig>): Promise<OmieAutomationConfig> {

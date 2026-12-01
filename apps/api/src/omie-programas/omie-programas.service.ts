@@ -2,6 +2,10 @@ import { BadGatewayException, Injectable } from "@nestjs/common";
 import { OmieDownloadEstado, OmieTipoDocumento, OmieTipoPrecio, Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { PrismaService } from "../prisma/prisma.service";
+import { attachOmieDownloadId, fencedTransaction, fencedWrite } from "../omie-descargas/omie-download-claim.service";
+import { OmieExclusionDeferredError } from "../omie-siom2/omie-exclusion.service";
+import { recordOmieDownloadAttempt } from "../omie-siom2/omie-download-attempt";
+import { validateEncolumnadaExecution } from "../omie-siom2/omie-encolumnada-validation";
 import {
   OMIE_ENERGIA_PHF_CODIGO,
   OMIE_ENERGIA_PVD_CODIGO,
@@ -111,15 +115,29 @@ export class OmieProgramasService {
     if (existing && !options.force) {
       return { message: "Ya existe descarga procesada", download: serializeDownload(existing) };
     }
+    const previous = await this.findLatestDownload(key);
     const download = await this.prepareDownload(key);
+    await attachOmieDownloadId(download.id);
+    const attemptStartedAt = new Date();
     try {
       // 5219 devuelve potencia (MW). Los incrementos en energia se redondean en origen.
       const result = await this.omieSiom2ClientService.ejecutarConsultaEncolumnada("5219", {
         UOfertante: uOfertante, Fecha: fecha, UMedida: "P"
       });
+      validateEncolumnadaExecution(result, "5219", { UOfertante: uOfertante, Fecha: fecha, UMedida: "P" });
       const incrementos = mapIncrementos(result);
+      if (incrementos.length === 0 && previous?.registros) {
+        await recordOmieDownloadAttempt({ kind: "incrementos", downloadId: download.id, startedAt: attemptStartedAt,
+          outcome: "EMPTY_PRESERVED", previousDownloadAt: previous.fechaDescarga,
+          reason: "Respuesta vacía válida; los datos anteriores no han sido reemplazados." });
+        const restored = await fencedWrite(this.prisma, (tx) => tx.omieDownload.update({ where: { id: download.id }, data: {
+          estado: previous.estado, fechaDescarga: previous.fechaDescarga, registros: previous.registros,
+          hashContenido: previous.hashContenido, nombreFichero: previous.nombreFichero, mensajeError: previous.mensajeError
+        } }));
+        return { message: "Respuesta vacía válida; se conservan datos de una descarga anterior, sin reemplazarlos.", download: serializeDownload(restored) };
+      }
       const fechaDescarga = new Date();
-      const processed = await this.prisma.$transaction(async (tx) => {
+      const processed = await fencedTransaction(this.prisma, async (tx) => {
         await tx.omieIncremento.deleteMany({ where: { fechaPrograma: key.fechaPrograma, uOfertante } });
         if (incrementos.length) {
           await tx.omieIncremento.createMany({ data: incrementos.map((row) => ({
@@ -138,8 +156,27 @@ export class OmieProgramasService {
       });
       return { message: "Descarga procesada", download: serializeDownload(processed) };
     } catch (error) {
+      if (error instanceof OmieExclusionDeferredError) {
+        await fencedWrite(this.prisma, (tx) => tx.omieDownload.update({ where: { id: download.id }, data: {
+          estado: previous?.estado ?? OmieDownloadEstado.PENDIENTE,
+          fechaDescarga: previous?.fechaDescarga ?? download.fechaDescarga,
+          registros: previous?.registros ?? 0,
+          hashContenido: previous?.hashContenido ?? null,
+          nombreFichero: previous?.nombreFichero ?? null,
+          mensajeError: previous?.mensajeError ?? (previous ? null : error.message)
+        } }));
+        throw error;
+      }
       const message = error instanceof Error ? error.message : String(error);
-      await this.prisma.omieDownload.update({ where: { id: download.id }, data: { estado: OmieDownloadEstado.ERROR, mensajeError: message.slice(0, 4000) } });
+      await fencedWrite(this.prisma, (tx) => tx.omieDownload.update({ where: { id: download.id }, data: {
+        estado: previous?.registros ? previous.estado : OmieDownloadEstado.ERROR,
+        fechaDescarga: previous?.registros ? previous.fechaDescarga : download.fechaDescarga,
+        registros: previous?.registros ?? 0, hashContenido: previous?.registros ? previous.hashContenido : null,
+        nombreFichero: previous?.registros ? previous.nombreFichero : null,
+        mensajeError: previous?.registros ? previous.mensajeError : message.slice(0, 4000)
+      } }));
+      await recordOmieDownloadAttempt({ kind: "incrementos", downloadId: download.id, startedAt: attemptStartedAt,
+        outcome: "ERROR", reason: message, previousDownloadAt: previous?.fechaDescarga });
       throw new BadGatewayException(message || "Error sincronizando incrementos OMIE.");
     }
   }
@@ -267,16 +304,35 @@ export class OmieProgramasService {
       };
     }
 
+    const previous = await this.findLatestDownload(key);
     const download = await this.prepareDownload(key);
+    await attachOmieDownloadId(download.id);
+    const attemptStartedAt = new Date();
 
     try {
       const result = await this.ejecutarConsulta(key);
+      const code = key.tipoDocumento === OmieTipoDocumento.PVD ? OMIE_ENERGIA_PVD_CODIGO : OMIE_ENERGIA_PHF_CODIGO;
+      const expectedParameters: Record<string, string> = key.tipoDocumento === OmieTipoDocumento.PVD
+        ? { UOfertante: key.uOfertante, FechaPrograma: formatDateOnly(key.fechaPrograma), UMedida: OMIE_ENERGIA_UMEDIDA }
+        : { UOfertante: key.uOfertante, Fecha: formatDateOnly(key.fechaPrograma), Sesion: key.sesion ?? "01", UMedida: OMIE_ENERGIA_UMEDIDA };
+      validateEncolumnadaExecution(result, code, expectedParameters);
       const fechaDescarga = new Date();
       const periodos = mapProgramPeriodos(params.fecha, result);
+      if (periodos.length === 0 && previous?.registros) {
+        await recordOmieDownloadAttempt({ kind: "programas", downloadId: download.id, startedAt: attemptStartedAt,
+          outcome: "EMPTY_PRESERVED", previousDownloadAt: previous.fechaDescarga,
+          reason: "Respuesta vacía válida; los datos anteriores no han sido reemplazados." });
+        const restored = await fencedWrite(this.prisma, (tx) => tx.omieDownload.update({ where: { id: download.id }, data: {
+          estado: previous.estado, fechaDescarga: previous.fechaDescarga, registros: previous.registros,
+          hashContenido: previous.hashContenido, nombreFichero: previous.nombreFichero, mensajeError: previous.mensajeError
+        } }));
+        return { message: "Respuesta vacía válida; se conservan datos de una descarga anterior, sin reemplazarlos.",
+          download: serializeDownload(restored), programa: await this.obtenerProgramaByKey(key) };
+      }
       const hashContenido = createHash("sha256").update(result.xml || JSON.stringify(result.filas ?? [])).digest("hex");
       const nombreFichero = buildNombreFichero(key);
 
-      const processedDownload = await this.prisma.$transaction(async (tx) => {
+      const processedDownload = await fencedTransaction(this.prisma, async (tx) => {
         await tx.omiePrograma.deleteMany({ where: buildProgramaWhere(key) });
         if (periodos.length > 0) {
           await tx.omiePrograma.createMany({
@@ -315,14 +371,31 @@ export class OmieProgramasService {
         programa: buildProgramaResponseFromPeriodos(key, params.fecha, periodos, processedDownload.fechaDescarga)
       };
     } catch (error) {
+      if (error instanceof OmieExclusionDeferredError) {
+        await fencedWrite(this.prisma, (tx) => tx.omieDownload.update({ where: { id: download.id }, data: {
+          estado: previous?.estado ?? OmieDownloadEstado.PENDIENTE,
+          fechaDescarga: previous?.fechaDescarga ?? download.fechaDescarga,
+          registros: previous?.registros ?? 0,
+          hashContenido: previous?.hashContenido ?? null,
+          nombreFichero: previous?.nombreFichero ?? null,
+          mensajeError: previous?.mensajeError ?? (previous ? null : error.message)
+        } }));
+        throw error;
+      }
       const message = error instanceof Error ? error.message : String(error);
-      await this.prisma.omieDownload.update({
+      await fencedWrite(this.prisma, (tx) => tx.omieDownload.update({
         where: { id: download.id },
         data: {
-          estado: OmieDownloadEstado.ERROR,
-          mensajeError: message.slice(0, 4000)
+          estado: previous?.registros ? previous.estado : OmieDownloadEstado.ERROR,
+          fechaDescarga: previous?.registros ? previous.fechaDescarga : download.fechaDescarga,
+          registros: previous?.registros ?? 0,
+          hashContenido: previous?.registros ? previous.hashContenido : null,
+          nombreFichero: previous?.registros ? previous.nombreFichero : null,
+          mensajeError: previous?.registros ? previous.mensajeError : message.slice(0, 4000)
         }
-      });
+      }));
+      await recordOmieDownloadAttempt({ kind: "programas", downloadId: download.id, startedAt: attemptStartedAt,
+        outcome: "ERROR", reason: message, previousDownloadAt: previous?.fechaDescarga });
       throw new BadGatewayException(message || "Error sincronizando programa OMIE.");
     }
   }
@@ -380,27 +453,15 @@ export class OmieProgramasService {
   private async prepareDownload(key: DownloadKey) {
     const current = await this.findLatestDownload(key);
     const fechaDescarga = new Date();
-    if (current) {
-      return this.prisma.omieDownload.update({
-        where: { id: current.id },
-        data: {
-          estado: OmieDownloadEstado.DESCARGANDO,
-          fechaDescarga,
-          registros: 0,
-          hashContenido: null,
-          nombreFichero: null,
-          mensajeError: null
-        }
-      });
-    }
+    if (current) return current;
 
-    return this.prisma.omieDownload.create({
+    return fencedWrite(this.prisma, (tx) => tx.omieDownload.create({
       data: {
         ...key,
         fechaDescarga,
         estado: OmieDownloadEstado.DESCARGANDO
       }
-    });
+    }));
   }
 
   private async findLatestDownload(key: DownloadKey, estado?: OmieDownloadEstado) {

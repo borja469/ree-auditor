@@ -21,6 +21,8 @@ export type OmieSiom2Response = {
   headers: IncomingHttpHeaders;
   body: string;
   rawBody: Buffer;
+  requestWrittenAt?: number;
+  responseEndedAt?: number;
 };
 
 export type OmieSiom2RawResponse = {
@@ -28,6 +30,8 @@ export type OmieSiom2RawResponse = {
   headers: Record<string, string | string[]>;
   body: string;
   rawBody: Buffer;
+  requestWrittenAt?: number;
+  responseEndedAt?: number;
 };
 
 export type OmieSiom2ParsedServiceResponse = {
@@ -116,6 +120,7 @@ export type OmieConsultasCatalogo = {
   generatedAt: string;
   catalogPath: string;
   source: {
+    environment?: "TEST" | "PROD";
     directorio: {
       serviceName: string;
       statusCode: number;
@@ -406,6 +411,7 @@ export type OmieSiom2CertificateInfoResult =
 
 export type OmieSiom2ConnectionConfig = {
   endpoint: string;
+  appId: string;
   p12Path?: string;
   p12Base64?: string;
   p12Passphrase?: string;

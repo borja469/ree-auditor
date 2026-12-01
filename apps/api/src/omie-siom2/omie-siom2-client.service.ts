@@ -2,6 +2,9 @@ import { BadRequestException, Injectable, Logger } from "@nestjs/common";
 import { Resolver, lookup as dnsLookup } from "node:dns";
 import type { LookupAddress, LookupOptions } from "node:dns";
 import { Agent, request as httpsRequest } from "node:https";
+import { renewOmieDownloadClaimBeforeSend } from "../omie-descargas/omie-download-claim.service";
+import { X509Certificate, createHash, randomUUID } from "node:crypto";
+import { Optional } from "@nestjs/common";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -37,6 +40,8 @@ import type {
 } from "./omie-siom2.types";
 import { loadOmiePkcs12Identity } from "./certificates/omie-pkcs12-loader";
 import { analizarCatalogoOmie } from "./omie-catalogo-analizador";
+import { currentOmieOperationId } from "./omie-operation-context";
+import { OmieExclusionDeferredError, OmieExclusionService } from "./omie-exclusion.service";
 import { generarPrioridadesCatalogoOmie } from "./omie-catalogo-prioridades";
 import { extractOmieConsultaEncolumnada } from "./omie-consulta-encolumnada.parser";
 import { identificarConsultasDescargas } from "./omie-descargas";
@@ -63,8 +68,12 @@ import {
 import { parseOmieXmlResponse } from "./omie-xml-response.parser";
 import { OmieXmlSigner } from "./signature/omie-xml-signer";
 import { OmieSoapBuilder } from "./soap/omie-soap-builder";
+import { OmieEnvironmentService } from "./omie-environment.service";
+import { OmieMinimumIntervalService, type OmieMinimumIdentity, type OmieMinimumReservation } from "./omie-minimum-interval.service";
+import { decodeRefreshBody, sanitizeDiagnostic } from "./omie-minimum-interval.service";
+import { validateEncolumnadaExecution } from "./omie-encolumnada-validation";
+import { OmieCatalogConfigCacheService } from "./omie-catalog-config-cache.service";
 
-export const OMIE_SIOM2_DEFAULT_ENDPOINT = "https://www.mercado.omie.es/jsiom/webServices/SIOMServiceRouter";
 const CONSULTA_DATOS_USUARIO_SERVICE = "ServicioConsultaDatosUsuario";
 const CONSULTA_FECHA_HORA_SERVICE = "ServicioConsultaFechaHora";
 const CONSULTA_MERCADOS_SERVICE = "ServicioConsultaMercados";
@@ -74,7 +83,6 @@ const EJECUCION_CONSULTA_ENCOLUMNADA_SERVICE = "ServicioEjecucionConsultaEncolum
 const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_DNS_SERVERS = ["1.1.1.1", "8.8.8.8"];
 const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
-const DEFAULT_CATALOGO_RELATIVE_PATH = join("data", "omie-catalogo.json");
 const DEFAULT_CATALOGO_ANALIZADO_FILENAME = "omie-catalogo-analizado.json";
 const DEFAULT_CATALOGO_PRIORIDADES_FILENAME = "omie-catalogo-prioridades.json";
 const DEFAULT_PRECIOS_PROGRAMAS_FILENAME = "omie-precios-programas.json";
@@ -88,6 +96,7 @@ const CATALOGO_CONFIG_RETRY_DELAY_MS = 1000;
 
 type OmieRequestTiming = {
   startedAt: number;
+  requestWrittenAt?: number;
   dnsPrimaryStartAt?: number;
   dnsPrimaryEndAt?: number;
   dnsFallbackStartAt?: number;
@@ -104,11 +113,81 @@ type OmieRequestTiming = {
 export class OmieSiom2ClientService {
   private readonly logger = new Logger(OmieSiom2ClientService.name);
   private agent?: Agent;
+  private minimumIdentity?: OmieMinimumIdentity;
+  private readonly minimumMaxAgeMs = readMinimumMaxAgeMs();
+  private readonly exclusionPolicy = readExclusionPolicy();
 
   constructor(
     private readonly soapBuilder: OmieSoapBuilder,
-    private readonly xmlSigner: OmieXmlSigner
+    private readonly xmlSigner: OmieXmlSigner,
+    private readonly environment: OmieEnvironmentService,
+    @Optional() private readonly minimumIntervals?: OmieMinimumIntervalService,
+    @Optional() private readonly exclusions?: OmieExclusionService,
+    @Optional() private readonly catalogConfigCache?: OmieCatalogConfigCacheService
   ) {}
+
+  private async ensureExclusionFreshness() {
+    const policy = this.exclusionPolicy;
+    if (!policy) return;
+    if (!this.exclusions) throw new OmieSiom2ConnectionError("Control 8100 no disponible.");
+    // Resolve 8101 first, before claiming the 8100 refresh lease. The 8100 POST itself
+    // then passes through the shared 8101 minimum gate without recursive 8100 refresh.
+    await this.ensureMinimumFreshness();
+    await this.exclusions.ensureFresh(policy.maxAgeMs, async (token) => {
+      const response = await this.invokeRaw(EJECUCION_CONSULTA_ENCOLUMNADA_SERVICE,
+        '<MensajeEjecucionConsulta><CodConsulta v="8100"/><Parametros/></MensajeEjecucionConsulta>');
+      const attemptId = await this.exclusions!.recordAttempt(response, currentOmieOperationId());
+      try {
+        if (response.statusCode !== 200) throw new Error(`HTTP ${response.statusCode}`);
+        const contentType = responseHeader(response.headers, "content-type");
+        if (contentType && !/\b(?:text|application)\/(?:[\w.+-]*\+)?xml\b/i.test(contentType)) {
+          throw new Error(`8100 devolvió Content-Type no XML: ${contentType.slice(0, 100)}.`);
+        }
+        await this.exclusions!.saveSnapshot(response.rawBody, contentType,
+          responseHeader(response.headers, "content-encoding"), token, attemptId);
+      } catch (error) {
+        await this.exclusions!.failAttempt(attemptId, error);
+        throw error;
+      }
+    });
+  }
+
+  private async waitForExclusion(code: string) {
+    if (!this.exclusionPolicy || !this.exclusions) return;
+    await this.ensureExclusionFreshness();
+    const choice = await this.exclusions.decision(code, this.exclusionPolicy.timeZone);
+    if (!choice.allowed) throw new OmieExclusionDeferredError(code, choice.continueAt!, this.exclusionPolicy.timeZone);
+  }
+
+  private async waitForKnownExclusion(code: string) {
+    if (!this.exclusionPolicy || !this.exclusions) return;
+    // 8100 and 8101 are prerequisites of refreshing the two controls. Evaluate
+    // their last accepted 8100 snapshot without recursively refreshing 8100.
+    await this.exclusions.waitUntilAllowed(code, this.exclusionPolicy.timeZone, async () => undefined,
+      (until) => this.logger.log(`OMIE operation=${currentOmieOperationId() ?? "none"} consulta ${code} espera por 8100; podrá continuar desde ${until.toISOString()}.`));
+  }
+
+  private async ensureMinimumFreshness() {
+    if (this.minimumMaxAgeMs === null) return;
+    if (!this.minimumIntervals) throw new OmieSiom2ConnectionError("Control 8101 no disponible.");
+    await this.minimumIntervals.ensureFresh(this.minimumMaxAgeMs, async (token) => {
+      const response = await this.invokeRaw(EJECUCION_CONSULTA_ENCOLUMNADA_SERVICE,
+        '<MensajeEjecucionConsulta><CodConsulta v="8101"/><Parametros/></MensajeEjecucionConsulta>');
+      const attemptId = await this.minimumIntervals!.recordRefreshResponse(response, currentOmieOperationId());
+      try {
+        if (response.statusCode !== 200) throw new Error(`HTTP ${response.statusCode}`);
+        const contentType = responseHeader(response.headers, "content-type");
+        if (contentType && !/\b(?:text|application)\/(?:[\w.+-]*\+)?xml\b/i.test(contentType)) {
+          throw new Error(`8101 devolvió Content-Type no XML: ${contentType.slice(0, 100)}.`);
+        }
+        await this.minimumIntervals!.saveSnapshot(response.rawBody, undefined,
+          contentType, token, responseHeader(response.headers, "content-encoding"), attemptId);
+      } catch (error) {
+        await this.minimumIntervals!.markRefreshAttempt(attemptId, error);
+        throw error;
+      }
+    });
+  }
 
   async createSignedSoapRequest(serviceName: string, xmlPayload?: string): Promise<string> {
     const config = this.readConfig();
@@ -135,7 +214,9 @@ export class OmieSiom2ClientService {
       statusCode: response.statusCode,
       headers: normalizeResponseHeaders(response.headers),
       body: response.body,
-      rawBody: response.rawBody
+      rawBody: response.rawBody,
+      requestWrittenAt: response.requestWrittenAt,
+      responseEndedAt: response.responseEndedAt
     };
   }
 
@@ -153,6 +234,21 @@ export class OmieSiom2ClientService {
 
   async consultaDatosUsuario(): Promise<OmieSiom2ParsedServiceResponse> {
     return this.invokeParsedService(CONSULTA_DATOS_USUARIO_SERVICE);
+  }
+
+  async minimumStatus(code: string) {
+    if (!/^\d{4}$/.test(code)) throw new BadRequestException("Código de consulta no válido.");
+    const config = this.readConfig();
+    this.getAgent(config);
+    if (!this.minimumIntervals || !this.minimumIdentity) throw new OmieSiom2ConnectionError("Control 8101 no disponible.");
+    const minimum = await this.minimumIntervals.status(code, this.minimumIdentity, this.minimumMaxAgeMs ?? undefined);
+    if (!this.exclusionPolicy) return { ...minimum, exclusion: { enabled: false } };
+    if (!this.exclusions) throw new OmieSiom2ConnectionError("Control 8100 no disponible.");
+    const exclusion = await this.exclusions.status(code, this.exclusionPolicy.timeZone, this.exclusionPolicy.maxAgeMs);
+    const nextAllowedAt = [minimum.nextAllowedAt, exclusion.nextAllowedAt]
+      .filter((value): value is string => Boolean(value))
+      .sort().at(-1) ?? null;
+    return { ...minimum, nextAllowedAt, exclusion };
   }
 
   async consultaFechaHora(): Promise<OmieSiom2ParsedServiceResponse> {
@@ -173,16 +269,53 @@ export class OmieSiom2ClientService {
 
   async ejecutarConsultaEncolumnada(codigoConsulta: string, parametros: Record<string, string>): Promise<OmieConsultaEncolumnadaResult> {
     const consulta = await this.obtenerConsultaCatalogo(codigoConsulta);
-    const response = await this.invokeParsedService(
+    const startedAt = new Date();
+    const response = await this.invokeRaw(
       EJECUCION_CONSULTA_ENCOLUMNADA_SERVICE,
       buildEjecucionConsultaEncolumnadaPayload(codigoConsulta, parametros, consulta)
     );
-    const tabla = extractOmieConsultaEncolumnada(response.xml);
-
-    return {
-      ...response,
-      ...(tabla ?? {})
-    };
+    // Capture bytes before decoding, parsing, or validating. The shared data mount
+    // is Git-ignored; each response has a bounded size at the HTTPS transport.
+    const attemptId = randomUUID();
+    const operationId = currentOmieOperationId() ?? attemptId;
+    const directory = join(process.env.DATA_DIR || "/app/data", "omie-siom2-attempts");
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const bodyPath = join(directory, `${attemptId}.http.bin`);
+    await writeFile(bodyPath, response.rawBody, { mode: 0o600 });
+    const metadataPath = join(directory, `${attemptId}.json`);
+    const metadata = { attemptId, operationId, environment: this.environment.environment(), code: codigoConsulta,
+      service: EJECUCION_CONSULTA_ENCOLUMNADA_SERVICE, startedAt: startedAt.toISOString(),
+      requestWrittenAt: response.requestWrittenAt ? new Date(response.requestWrittenAt).toISOString() : null,
+      responseEndedAt: response.responseEndedAt ? new Date(response.responseEndedAt).toISOString() : null,
+      receivedAt: new Date().toISOString(),
+      statusCode: response.statusCode, contentType: responseHeader(response.headers, "content-type"),
+      contentEncoding: responseHeader(response.headers, "content-encoding"), bytes: response.rawBody.length,
+      bodyPath, outcome: "RECEIVED" };
+    await writeFile(metadataPath, JSON.stringify(metadata), { mode: 0o600 });
+    try {
+      if (response.statusCode !== 200) throw new Error(`Consulta ${codigoConsulta}: HTTP ${response.statusCode}.`);
+      const contentType = metadata.contentType;
+      if (contentType && !/\b(?:text|application)\/(?:[\w.+-]*\+)?xml\b/i.test(contentType)) {
+        throw new Error(`Consulta ${codigoConsulta}: Content-Type no XML.`);
+      }
+      const xml = decodeRefreshBody(response.rawBody, metadata.contentEncoding);
+      const tabla = extractOmieConsultaEncolumnada(xml);
+      const result: OmieConsultaEncolumnadaResult = { serviceName: EJECUCION_CONSULTA_ENCOLUMNADA_SERVICE,
+        statusCode: response.statusCode, xml, json: parseOmieXmlResponse(xml), ...(tabla ?? {}) };
+      const notice = validateEncolumnadaExecution(result, codigoConsulta, parametros);
+      await writeFile(metadataPath, JSON.stringify({ ...metadata, outcome: notice ? "KNOWN_NOTICE" : result.filas?.length ? "VALID_DATA" : "VALID_EMPTY",
+        noticeCode: notice?.code ?? null, noticeKind: notice?.kind ?? null,
+        rows: result.filas?.length ?? 0, validatedAt: new Date().toISOString() }), { mode: 0o600 });
+      this.logger.log(`OMIE execution validated: operation=${operationId} attempt=${attemptId} code=${codigoConsulta} rows=${result.filas?.length ?? 0}.`);
+      return result;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      const diagnostic = sanitizeDiagnostic(reason);
+      await writeFile(metadataPath, JSON.stringify({ ...metadata, outcome: "INVALID", validationError: diagnostic,
+        validatedAt: new Date().toISOString() }), { mode: 0o600 });
+      this.logger.warn(`OMIE execution rejected: operation=${operationId} attempt=${attemptId} code=${codigoConsulta} reason=${diagnostic.slice(0, 300)}.`);
+      throw error;
+    }
   }
 
   async obtenerEnergiaPvd(fecha: string): Promise<OmieEnergiaPvdResponse> {
@@ -247,6 +380,7 @@ export class OmieSiom2ClientService {
       generatedAt: new Date().toISOString(),
       catalogPath,
       source: {
+        environment: this.environment.environment(),
         directorio: {
           serviceName: directorioResponse.serviceName,
           statusCode: directorioResponse.statusCode,
@@ -269,19 +403,45 @@ export class OmieSiom2ClientService {
       return this.generarCatalogoConsultas();
     }
 
-    const catalogo = await readJsonFile<OmieConsultasCatalogo>(this.resolveCatalogoPath());
-    return catalogo ?? this.generarCatalogoConsultas();
+    const catalogo = await this.readCatalogoFile(this.resolveCatalogoPath());
+    if (!catalogo) throw new OmieSiom2ConnectionError("No existe catálogo local; la generación completa requiere regenerar=true.");
+    return catalogo;
   }
 
   async obtenerConsultaCatalogo(codigoConsulta: string, options: { regenerar?: boolean } = {}) {
     const normalizedCodigo = codigoConsulta.trim();
-    const catalogo = await this.obtenerCatalogoConsultas(options);
-    return catalogo.consultas.find((consulta) => consulta.codigo === normalizedCodigo);
+    if (!/^\d{4}$/.test(normalizedCodigo)) throw new BadRequestException("Código de consulta OMIE no válido.");
+    if (options.regenerar && !this.catalogConfigCache) throw new OmieSiom2ConnectionError("No hay caché compartida para renovar la configuración individual.");
+    if (options.regenerar) await this.catalogConfigCache!.invalidate(normalizedCodigo);
+    const catalogo = await this.readCatalogoFile(this.resolveCatalogoPath());
+    const cached = catalogo?.consultas.find((consulta) => consulta.codigo === normalizedCodigo);
+    const validCatalogItem = cached && !cached.configuracion.error && cached.configuracion.statusCode === 200 ? cached : undefined;
+    const fetch = async () => {
+      const response = await this.invokeRaw(CONSULTA_CONFIGURACION_CONSULTA_SERVICE, buildCodConsultaPayload(normalizedCodigo));
+      const body = response.rawBody ?? Buffer.from(response.body, "utf8");
+      const diagnosticDir = join(dirname(this.resolveCatalogoPath()), "config-attempts");
+      await mkdir(diagnosticDir, { recursive: true, mode: 0o700 });
+      await writeFile(join(diagnosticDir, `${randomUUID()}.http.bin`), body, { mode: 0o600 });
+      if (response.statusCode !== 200) throw new OmieSiom2ConnectionError(`Configuración ${normalizedCodigo}: HTTP ${response.statusCode}.`);
+      const contentType = responseHeader(response.headers, "content-type");
+      if (contentType && !/\b(?:text|application)\/(?:[\w.+-]*\+)?xml\b/i.test(contentType)) {
+        throw new OmieSiom2ConnectionError(`Configuración ${normalizedCodigo}: Content-Type no XML.`);
+      }
+      const xml = decodeRefreshBody(body, responseHeader(response.headers, "content-encoding"));
+      const config = extractOmieConfiguracionConsulta(xml);
+      if (config.codigo !== normalizedCodigo) throw new OmieSiom2ConnectionError(`Configuración de consulta ${normalizedCodigo} incoherente.`);
+      const item: OmieConsultaCatalogoItem = { ...config, codigo: normalizedCodigo, configuracion: {
+        serviceName: CONSULTA_CONFIGURACION_CONSULTA_SERVICE, statusCode: response.statusCode, xmlBytes: Buffer.byteLength(xml, "utf8")
+      } };
+      return { item, originalBody: body };
+    };
+    return this.catalogConfigCache ? this.catalogConfigCache.getOrFetch(normalizedCodigo, fetch, validCatalogItem, catalogo?.generatedAt)
+      : validCatalogItem ?? (await fetch()).item;
   }
 
   async obtenerResumenCatalogoConsultas(): Promise<OmieCatalogoFuncionalAnalizado> {
     const catalogPath = this.resolveCatalogoPath();
-    const catalogo = await readJsonFile<OmieConsultasCatalogo>(catalogPath);
+    const catalogo = await this.readCatalogoFile(catalogPath);
     if (!catalogo) {
       throw new OmieSiom2ConnectionError(`No existe el catalogo OMIE en ${catalogPath}. Genera primero /omie/catalogo-consultas?regenerar=true.`);
     }
@@ -316,7 +476,7 @@ export class OmieSiom2ClientService {
 
   async obtenerPrioridadesPreciosProgramas(): Promise<OmiePreciosProgramasReport> {
     const catalogPath = this.resolveCatalogoPath();
-    const catalogo = await readJsonFile<OmieConsultasCatalogo>(catalogPath);
+    const catalogo = await this.readCatalogoFile(catalogPath);
     if (!catalogo) {
       throw new OmieSiom2ConnectionError(`No existe el catalogo OMIE en ${catalogPath}.`);
     }
@@ -366,7 +526,7 @@ export class OmieSiom2ClientService {
 
   async obtenerCandidatasCuartohorario(): Promise<OmieCuartohorarioCandidata[]> {
     const catalogPath = this.resolveCatalogoPath();
-    const catalogo = await readJsonFile<OmieConsultasCatalogo>(catalogPath);
+    const catalogo = await this.readCatalogoFile(catalogPath);
     if (!catalogo) {
       throw new OmieSiom2ConnectionError(`No existe el catalogo OMIE en ${catalogPath}.`);
     }
@@ -380,7 +540,7 @@ export class OmieSiom2ClientService {
 
   async diagnosticarEnergia(): Promise<OmieDiagnosticoEnergiaReport> {
     const catalogPath = this.resolveCatalogoPath();
-    const catalogo = await readJsonFile<OmieConsultasCatalogo>(catalogPath);
+    const catalogo = await this.readCatalogoFile(catalogPath);
     if (!catalogo) {
       throw new OmieSiom2ConnectionError(`No existe el catalogo OMIE en ${catalogPath}.`);
     }
@@ -426,7 +586,7 @@ export class OmieSiom2ClientService {
 
   async obtenerCandidatasDescargas(): Promise<OmieDescargasCandidata[]> {
     const catalogPath = this.resolveCatalogoPath();
-    const catalogo = await readJsonFile<OmieConsultasCatalogo>(catalogPath);
+    const catalogo = await this.readCatalogoFile(catalogPath);
     if (!catalogo) {
       throw new OmieSiom2ConnectionError(`No existe el catalogo OMIE en ${catalogPath}.`);
     }
@@ -446,7 +606,7 @@ export class OmieSiom2ClientService {
     const maxPruebas = Math.min(Math.max(options.maxPruebas ?? 5, 1), 5);
 
     const catalogPath = this.resolveCatalogoPath();
-    const catalogo = await readJsonFile<OmieConsultasCatalogo>(catalogPath);
+    const catalogo = await this.readCatalogoFile(catalogPath);
     if (!catalogo) {
       throw new OmieSiom2ConnectionError(`No existe el catalogo OMIE en ${catalogPath}.`);
     }
@@ -544,8 +704,11 @@ export class OmieSiom2ClientService {
     const traceLabel = options.traceLabel ?? "unknown";
     const body = normalizeBody(options.body);
     const headers = normalizeHeaders(options.headers);
+    for (const name of Object.keys(headers)) {
+      if (name.toLowerCase() === "appid") delete headers[name];
+    }
+    headers.AppId = config.appId;
     const startedAt = Date.now();
-    const attemptDelaysMs = [0, 2000, 5000];
     let lastError: unknown;
 
     if (options.soapAction !== undefined) {
@@ -558,33 +721,104 @@ export class OmieSiom2ClientService {
       headers["Content-Length"] = body.byteLength;
     }
 
+    const executionBody = options.method !== "GET" && body?.toString("utf8").includes("MensajeEjecucionConsulta");
+    const limitedCode = executionBody ? body!.toString("utf8").match(/<CodConsulta\s+v="(\d+)"/)?.[1] : undefined;
+    if (executionBody && !limitedCode) throw new OmieSiom2ConnectionError("Consulta OMIE sin CodConsulta legible; envío bloqueado por 8101.");
+    const attemptDelaysMs = process.env.OMIE_SIOM2_DISABLE_RETRIES === "true" || limitedCode === "8101" || limitedCode === "8100" ? [0] : [0, 2000, 5000];
+    const maxAttempts = attemptDelaysMs.length;
     for (let attempt = 1; attempt <= attemptDelaysMs.length; attempt += 1) {
       if (attempt > 1) {
         const delayMs = attemptDelaysMs[attempt - 1];
-        this.logger.warn(`OMIE SIOM2 HTTPS retry: host=${host} attempt=${attempt}/3 error=${serializeError(lastError).name}:${serializeError(lastError).message} delayMs=${delayMs}.`);
+        this.logger.warn(`OMIE SIOM2 HTTPS retry: host=${host} attempt=${attempt}/${maxAttempts} error=${serializeError(lastError).name}:${serializeError(lastError).message} delayMs=${delayMs}.`);
         await delay(delayMs);
       }
 
-      this.logger.log(`OMIE SIOM2 HTTPS attempt: query=${traceLabel} host=${host} attempt=${attempt}/3 method=${options.method ?? "POST"}.`);
+      this.logger.log(`OMIE SIOM2 HTTPS attempt: operation=${currentOmieOperationId() ?? "none"} query=${traceLabel} host=${host} attempt=${attempt}/${maxAttempts} method=${options.method ?? "POST"}.`);
 
       try {
         const timing = createRequestTiming();
-        this.logger.log(`OMIE timing phase=requestStart query=${traceLabel} host=${host} attempt=${attempt}/3 timestamp=${new Date(timing.startedAt).toISOString()}.`);
-        const response = await this.executeRequestOnce(url, {
-          agent: this.getAgent(config),
+        const agent = this.getAgent(config);
+        await this.minimumIntervals?.waitForRetryBarrier?.((until) =>
+          this.logger.log(`OMIE Retry-After operation=${currentOmieOperationId() ?? "none"} espera hasta ${until.toISOString()}.`));
+        if (limitedCode && (!this.minimumIntervals || !this.minimumIdentity)) {
+          throw new OmieSiom2ConnectionError(`Control 8101 no disponible para consulta ${limitedCode}; envío bloqueado.`);
+        }
+        let reservation: OmieMinimumReservation | undefined;
+        while (true) {
+          reservation = limitedCode
+            ? await this.minimumIntervals!.waitForTurn(limitedCode, this.minimumIdentity!, options.timeoutMs ?? config.timeoutMs,
+              (continueAt) => this.logger.log(`OMIE operation=${currentOmieOperationId() ?? "none"} consulta ${limitedCode} espera por 8101; podrá continuar desde ${continueAt.toISOString()}.`),
+              limitedCode === "8101" ? () => this.waitForKnownExclusion("8101") : async () => {
+                await this.ensureMinimumFreshness();
+                if (limitedCode === "8100") await this.waitForKnownExclusion("8100");
+                else await this.waitForExclusion(limitedCode);
+              })
+            : undefined;
+          let barrierWaited = false;
+          await this.minimumIntervals?.waitForRetryBarrier?.((until) => {
+            barrierWaited = true;
+            this.logger.log(`OMIE Retry-After operation=${currentOmieOperationId() ?? "none"} espera hasta ${until.toISOString()}.`);
+          });
+          if (reservation && limitedCode && limitedCode !== "8101" && this.minimumMaxAgeMs !== null &&
+            !await this.minimumIntervals!.isFresh(this.minimumMaxAgeMs)) {
+            await this.minimumIntervals!.cancelBeforeSend(reservation);
+            reservation = undefined;
+            continue;
+          }
+          if (reservation && this.exclusionPolicy && limitedCode) {
+            const fresh = limitedCode === "8100" || limitedCode === "8101"
+              ? true : await this.exclusions!.isFresh(this.exclusionPolicy.maxAgeMs);
+            const choice = fresh ? await this.exclusions!.decision(limitedCode, this.exclusionPolicy.timeZone) : undefined;
+            if (barrierWaited || !fresh || !choice?.allowed) {
+              await this.minimumIntervals!.cancelBeforeSend(reservation);
+              reservation = undefined;
+              if (fresh && choice && !choice.allowed && limitedCode !== "8100" && limitedCode !== "8101") {
+                throw new OmieExclusionDeferredError(limitedCode, choice.continueAt!, this.exclusionPolicy.timeZone);
+              }
+              continue;
+            }
+          }
+          break;
+        }
+        const heartbeat = reservation ? setInterval(() => {
+          void this.minimumIntervals!.extendPending(reservation, options.timeoutMs ?? config.timeoutMs)
+            .catch((error) => this.logger.error(`No se pudo prolongar la consulta OMIE pendiente: ${serializeError(error).message}`));
+        }, 5_000) : undefined;
+        // The retry barrier has been checked after the reservation above. If it required
+        // waiting, that reservation was canceled and both controls were reevaluated.
+        this.logger.log(`OMIE timing phase=requestStart query=${traceLabel} host=${host} attempt=${attempt}/${maxAttempts} timestamp=${new Date(timing.startedAt).toISOString()}.`);
+        let response: OmieSiom2Response;
+        try {
+          await renewOmieDownloadClaimBeforeSend();
+          response = await this.executeRequestOnce(url, {
+          agent,
           method: options.method ?? "POST",
           headers,
           lookup: this.createDnsFallbackLookup(config, timing, traceLabel, host, attempt),
           timeout: options.timeoutMs ?? config.timeoutMs
-        }, body, options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES, timing, traceLabel, host, attempt);
+          }, body, options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES, timing, traceLabel, host, attempt);
+        } finally {
+          if (heartbeat) clearInterval(heartbeat);
+        }
+        if (response.statusCode === 429 && this.minimumIntervals) {
+          const retryAt = parseOmieRetryAfter(responseHeader(response.headers, "retry-after"), new Date());
+          if (retryAt) await this.minimumIntervals.extendRetryBarrier(retryAt, "HTTP 429 Retry-After");
+          if (limitedCode) await this.minimumIntervals.invalidateForFrequency(limitedCode, "HTTP 429");
+          this.logger.warn(`OMIE consulta ${limitedCode ?? "auxiliar"}: HTTP 429; plazo Retry-After registrado si estaba presente. No se repetirá la consulta.`);
+        }
+        if (reservation) await this.minimumIntervals!.finish(reservation, true);
 
-        this.logger.log(`OMIE SIOM2 HTTPS success: query=${traceLabel} host=${host} attempt=${attempt}/3 durationMs=${Date.now() - startedAt}.`);
+        this.logger.log(`OMIE SIOM2 HTTPS success: operation=${currentOmieOperationId() ?? "none"} query=${traceLabel} host=${host} attempt=${attempt}/${maxAttempts} durationMs=${Date.now() - startedAt}.`);
         return response;
       } catch (error) {
+        if (error instanceof OmieExclusionDeferredError) {
+          this.logger.log(`OMIE operation=${currentOmieOperationId() ?? "none"} consulta ${error.code} bloqueada por 8100 antes del POST; siguiente instante ${error.nextAllowedAt.toISOString()}.`);
+          throw error;
+        }
         lastError = error;
         const errorCode = this.getNodeErrorCode(error);
         this.logger.error(
-          `OMIE SIOM2 HTTPS diagnostic: request error after https.request: host=${host} attempt=${attempt}/3 code=${errorCode ?? "unknown"} error=${error instanceof Error ? error.name : "NonError"}: ${error instanceof Error ? error.message : String(error)}`,
+          `OMIE SIOM2 HTTPS diagnostic: request error after https.request: host=${host} attempt=${attempt}/${maxAttempts} code=${errorCode ?? "unknown"} error=${error instanceof Error ? error.name : "NonError"}: ${error instanceof Error ? error.message : String(error)}`,
           error instanceof Error ? error.stack : undefined
         );
 
@@ -592,7 +826,7 @@ export class OmieSiom2ClientService {
           continue;
         }
 
-        this.logger.error(`OMIE SIOM2 HTTPS final failure: host=${host} attempts=${attempt}/3 durationMs=${Date.now() - startedAt} code=${errorCode ?? "unknown"}.`);
+        this.logger.error(`OMIE SIOM2 HTTPS final failure: operation=${currentOmieOperationId() ?? "none"} host=${host} attempts=${attempt}/${maxAttempts} durationMs=${Date.now() - startedAt} code=${errorCode ?? "unknown"}.`);
         throw error;
       }
     }
@@ -614,6 +848,12 @@ export class OmieSiom2ClientService {
       const p12Buffer = this.loadPkcs12(config);
       const identity = loadOmiePkcs12Identity(p12Buffer, config.p12Passphrase ?? "");
 
+      const agentCode = this.environment.requireProfile().agentCode;
+      if (agentCode) {
+        const cert = new X509Certificate(identity.certificatePem);
+        this.minimumIdentity = { agentCode, certificateFingerprint: createHash("sha256").update(cert.raw).digest("hex") };
+      }
+
       this.logPkcs12IdentityDebug(identity);
       this.logger.log("OMIE SIOM2 PKCS12 diagnostic: creating HTTPS mTLS agent with PEM cert/key extracted by node-forge.");
 
@@ -626,17 +866,17 @@ export class OmieSiom2ClientService {
         rejectUnauthorized: config.rejectUnauthorized
       });
     }
-
     return this.agent;
   }
 
   private loadPkcs12(config: OmieSiom2ConnectionConfig) {
+    const prefix = this.environment.environment() === "TEST" ? "OMIE_SIOM2_TEST" : "OMIE_SIOM2";
     if (config.p12Base64) {
-      this.logger.log("OMIE SIOM2 PKCS12 diagnostic: loadPkcs12 source=OMIE_SIOM2_P12_BASE64.");
+      this.logger.log(`OMIE SIOM2 PKCS12 diagnostic: loadPkcs12 source=${prefix}_P12_BASE64.`);
       const content = config.p12Base64.replace(/^data:[^,]+,/, "").replace(/\s+/g, "");
       const decoded = Buffer.from(content, "base64");
       if (decoded.byteLength === 0) {
-        throw new OmieSiom2ConnectionError("OMIE_SIOM2_P12_BASE64 esta configurado pero no contiene un PKCS12 valido.");
+        throw new OmieSiom2ConnectionError(`${prefix}_P12_BASE64 esta configurado pero no contiene un PKCS12 valido.`);
       }
       this.logger.log(`OMIE SIOM2 PKCS12 diagnostic: loadPkcs12 base64 decoded, bytes=${decoded.byteLength}.`);
       return decoded;
@@ -644,30 +884,32 @@ export class OmieSiom2ClientService {
 
     if (config.p12Path) {
       try {
-        this.logger.log(`OMIE SIOM2 PKCS12 diagnostic: loadPkcs12 source=OMIE_SIOM2_P12_PATH path=${config.p12Path}.`);
+        this.logger.log(`OMIE SIOM2 PKCS12 diagnostic: loadPkcs12 source=${prefix}_P12_PATH path=${config.p12Path}.`);
         const p12Buffer = readFileSync(config.p12Path);
         this.logger.log(`OMIE SIOM2 PKCS12 diagnostic: loadPkcs12 file read succeeded, bytes=${p12Buffer.byteLength}.`);
         return p12Buffer;
       } catch (error) {
         this.logger.error(`OMIE SIOM2 PKCS12 diagnostic: loadPkcs12 file read failed: ${serializeError(error).name}: ${serializeError(error).message}`);
         throw new OmieSiom2ConnectionError(
-          `No se pudo leer el certificado PKCS12 de OMIE_SIOM2_P12_PATH (${config.p12Path}): ${error instanceof Error ? error.message : "error desconocido"}`
+          `No se pudo leer el certificado PKCS12 de ${prefix}_P12_PATH (${config.p12Path}): ${error instanceof Error ? error.message : "error desconocido"}`
         );
       }
     }
 
-    throw new OmieSiom2ConnectionError("Falta certificado PKCS12. Configura OMIE_SIOM2_P12_PATH u OMIE_SIOM2_P12_BASE64.");
+    throw new OmieSiom2ConnectionError(`Falta certificado PKCS12. Configura ${prefix}_P12_PATH u ${prefix}_P12_BASE64.`);
   }
 
   private readConfig(): OmieSiom2ConnectionConfig {
+    const profile = this.environment.requireProfile();
     return {
-      endpoint: nonEmpty(process.env.OMIE_SIOM2_ENDPOINT) ?? OMIE_SIOM2_DEFAULT_ENDPOINT,
-      p12Path: nonEmpty(process.env.OMIE_SIOM2_P12_PATH),
-      p12Base64: nonEmpty(process.env.OMIE_SIOM2_P12_BASE64),
-      p12Passphrase: process.env.OMIE_SIOM2_P12_PASSPHRASE,
-      rejectUnauthorized: process.env.OMIE_SIOM2_REJECT_UNAUTHORIZED?.toLowerCase() !== "false",
-      dnsServers: parseDnsServers(process.env.OMIE_SIOM2_DNS_SERVERS) ?? DEFAULT_DNS_SERVERS,
-      timeoutMs: positiveInteger(process.env.OMIE_SIOM2_TIMEOUT_MS) ?? DEFAULT_TIMEOUT_MS
+      endpoint: profile.endpoint!,
+      appId: profile.appId!,
+      p12Path: profile.p12Path,
+      p12Base64: profile.p12Base64,
+      p12Passphrase: profile.p12Passphrase,
+      rejectUnauthorized: profile.rejectUnauthorized,
+      dnsServers: parseDnsServers(profile.dnsServers) ?? DEFAULT_DNS_SERVERS,
+      timeoutMs: positiveInteger(profile.timeoutMs) ?? DEFAULT_TIMEOUT_MS
     };
   }
 
@@ -675,6 +917,9 @@ export class OmieSiom2ClientService {
     const url = new URL(options.url ?? options.path ?? endpoint, endpoint);
     if (url.protocol !== "https:") {
       throw new OmieSiom2ConnectionError(`El endpoint SIOM2 debe usar HTTPS: ${url.href}`);
+    }
+    if (url.origin !== new URL(endpoint).origin) {
+      throw new OmieSiom2ConnectionError("La URL de consulta OMIE no pertenece al endpoint del entorno activo.");
     }
     return url;
   }
@@ -725,11 +970,15 @@ export class OmieSiom2ClientService {
               statusMessage: response.statusMessage ?? "",
               headers: response.headers,
               body: rawBody.toString("utf8"),
-              rawBody
+              rawBody,
+              requestWrittenAt: timing.requestWrittenAt,
+              responseEndedAt: timing.responseEndAt
             });
           });
         }
       );
+
+      request.on("finish", () => { timing.requestWrittenAt = Date.now(); });
 
       request.on("socket", (socket) => {
         socket.once("lookup", () => {
@@ -920,39 +1169,53 @@ export class OmieSiom2ClientService {
   }
 
   private resolveCatalogoPath() {
-    return nonEmpty(process.env.OMIE_CATALOGO_PATH) ?? join(process.cwd(), DEFAULT_CATALOGO_RELATIVE_PATH);
+    return this.environment.catalogPath();
+  }
+
+  private async readCatalogoFile(path: string): Promise<OmieConsultasCatalogo | null> {
+    const catalog = await readJsonFile<OmieConsultasCatalogo>(path);
+    if (!catalog) return null;
+    const source = catalog.source as typeof catalog.source & { verifiedInTest?: boolean };
+    const environment = this.environment.environment();
+    if (environment === "TEST" && source?.environment !== "TEST" && source?.verifiedInTest !== true) return null;
+    if (environment === "PROD" && source?.environment === "TEST") return null;
+    return catalog;
   }
 
   private resolveCatalogoAnalizadoPath(catalogPath: string) {
-    return nonEmpty(process.env.OMIE_CATALOGO_ANALIZADO_PATH) ?? join(dirname(catalogPath), DEFAULT_CATALOGO_ANALIZADO_FILENAME);
+    return this.catalogOverride("OMIE_CATALOGO_ANALIZADO_PATH") ?? join(dirname(catalogPath), DEFAULT_CATALOGO_ANALIZADO_FILENAME);
   }
 
   private resolveCatalogoPrioridadesPath(analyzedPath: string) {
-    return nonEmpty(process.env.OMIE_CATALOGO_PRIORIDADES_PATH) ?? join(dirname(analyzedPath), DEFAULT_CATALOGO_PRIORIDADES_FILENAME);
+    return this.catalogOverride("OMIE_CATALOGO_PRIORIDADES_PATH") ?? join(dirname(analyzedPath), DEFAULT_CATALOGO_PRIORIDADES_FILENAME);
   }
 
   private resolvePreciosProgramasPath(catalogPath: string) {
-    return nonEmpty(process.env.OMIE_PRECIOS_PROGRAMAS_PATH) ?? join(dirname(catalogPath), DEFAULT_PRECIOS_PROGRAMAS_FILENAME);
+    return this.catalogOverride("OMIE_PRECIOS_PROGRAMAS_PATH") ?? join(dirname(catalogPath), DEFAULT_PRECIOS_PROGRAMAS_FILENAME);
   }
 
   private resolvePreciosMercadoReportPath(catalogPath: string) {
-    return nonEmpty(process.env.OMIE_PRECIOS_MERCADO_REPORT_PATH) ?? join(dirname(catalogPath), DEFAULT_PRECIOS_MERCADO_REPORT_FILENAME);
+    return this.catalogOverride("OMIE_PRECIOS_MERCADO_REPORT_PATH") ?? join(dirname(catalogPath), DEFAULT_PRECIOS_MERCADO_REPORT_FILENAME);
   }
 
   private resolveCuartohorarioPath(catalogPath: string) {
-    return nonEmpty(process.env.OMIE_CUARTOHORARIO_PATH) ?? join(dirname(catalogPath), DEFAULT_CUARTOHORARIO_FILENAME);
+    return this.catalogOverride("OMIE_CUARTOHORARIO_PATH") ?? join(dirname(catalogPath), DEFAULT_CUARTOHORARIO_FILENAME);
   }
 
   private resolveDescargasPdbcReportPath(catalogPath: string) {
-    return nonEmpty(process.env.OMIE_DESCARGAS_PDBC_REPORT_PATH) ?? join(dirname(catalogPath), DEFAULT_DESCARGAS_PDBC_REPORT_FILENAME);
+    return this.catalogOverride("OMIE_DESCARGAS_PDBC_REPORT_PATH") ?? join(dirname(catalogPath), DEFAULT_DESCARGAS_PDBC_REPORT_FILENAME);
   }
 
   private resolveDiagnosticoEnergiaPath(catalogPath: string) {
-    return nonEmpty(process.env.OMIE_DIAGNOSTICO_ENERGIA_PATH) ?? join(dirname(catalogPath), DEFAULT_DIAGNOSTICO_ENERGIA_REPORT_FILENAME);
+    return this.catalogOverride("OMIE_DIAGNOSTICO_ENERGIA_PATH") ?? join(dirname(catalogPath), DEFAULT_DIAGNOSTICO_ENERGIA_REPORT_FILENAME);
   }
 
   private resolveDiagnosticoEnergiaPruebasPath(catalogPath: string) {
-    return nonEmpty(process.env.OMIE_DIAGNOSTICO_ENERGIA_PRUEBAS_PATH) ?? join(dirname(catalogPath), "omie-pruebas");
+    return this.catalogOverride("OMIE_DIAGNOSTICO_ENERGIA_PRUEBAS_PATH") ?? join(dirname(catalogPath), "omie-pruebas");
+  }
+
+  private catalogOverride(name: string) {
+    return this.environment.catalogOverride(name);
   }
 
   private async diagnosticarConsultaEnergia(
@@ -1150,6 +1413,22 @@ function normalizeResponseHeaders(headers: OmieSiom2Response["headers"]) {
   return Object.fromEntries(Object.entries(headers).filter((entry): entry is [string, string | string[]] => entry[1] !== undefined));
 }
 
+function responseHeader(headers: Record<string, string | string[] | undefined>, name: string) {
+  return firstHeaderValue(Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1]) ?? null;
+}
+
+export function parseOmieRetryAfter(value: string | null | undefined, receivedAt: Date): Date | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isSafeInteger(seconds)) return null;
+    return new Date(receivedAt.getTime() + seconds * 1000);
+  }
+  const date = Date.parse(trimmed);
+  return Number.isFinite(date) && date > receivedAt.getTime() ? new Date(date) : null;
+}
+
 function diagnosticErrorPoint(error: unknown) {
   const stack = error instanceof Error ? (error.stack ?? "") : "";
   if (stack.includes("pkcs12FromAsn1")) {
@@ -1215,6 +1494,37 @@ function logOmieTimingSummary(logger: Logger, timing: OmieRequestTiming, traceLa
 function nonEmpty(value: string | undefined) {
   const trimmed = value?.trim();
   return trimmed ? trimmed : undefined;
+}
+
+function readMinimumMaxAgeMs() {
+  if (process.env.OMIE_SIOM2_8101_REFRESH_ENABLED === "true") {
+    throw new Error("OMIE_SIOM2_8101_REFRESH_ENABLED ya no admite refresco periódico; usa OMIE_SIOM2_8101_ON_DEMAND_ENABLED.");
+  }
+  if (process.env.OMIE_SIOM2_8101_ON_DEMAND_ENABLED !== "true") return null;
+  const seconds = Number(process.env.OMIE_SIOM2_8101_MAX_AGE_SECONDS ?? "60");
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 86_400) {
+    throw new Error("OMIE_SIOM2_8101_MAX_AGE_SECONDS debe ser un entero entre 1 y 86400.");
+  }
+  return seconds * 1000;
+}
+
+function readExclusionPolicy(): { maxAgeMs: number; timeZone: string } | null {
+  if (process.env.OMIE_SIOM2_8100_BLOCK_ENABLED !== "true") return null;
+  if (process.env.OMIE_SIOM2_8100_ON_DEMAND_ENABLED !== "true") {
+    throw new Error("El bloqueo 8100 exige OMIE_SIOM2_8100_ON_DEMAND_ENABLED=true.");
+  }
+  if (process.env.OMIE_SIOM2_8101_ON_DEMAND_ENABLED !== "true") {
+    throw new Error("El bloqueo 8100 exige refresco 8101 bajo demanda para respetar el mínimo de 8100.");
+  }
+  const seconds = Number(process.env.OMIE_SIOM2_8100_MAX_AGE_SECONDS);
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 86_400) {
+    throw new Error("OMIE_SIOM2_8100_MAX_AGE_SECONDS debe ser un entero explícito entre 1 y 86400.");
+  }
+  const timeZone = process.env.OMIE_SIOM2_8100_TIME_ZONE?.trim();
+  if (!timeZone) throw new Error("Falta OMIE_SIOM2_8100_TIME_ZONE; se requiere zona IANA explícita.");
+  try { new Intl.DateTimeFormat("en-GB", { timeZone }); }
+  catch { throw new Error("OMIE_SIOM2_8100_TIME_ZONE no es una zona IANA válida."); }
+  return { maxAgeMs: seconds * 1000, timeZone };
 }
 
 function positiveInteger(value: string | undefined) {

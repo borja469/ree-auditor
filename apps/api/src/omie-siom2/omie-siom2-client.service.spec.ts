@@ -6,8 +6,17 @@ import { OmieSiom2ClientService } from "./omie-siom2-client.service";
 import type { OmieSiom2RequestOptions, OmieSiom2Response } from "./omie-siom2.types";
 import { OmieXmlSigner } from "./signature/omie-xml-signer";
 import { OmieSoapBuilder } from "./soap/omie-soap-builder";
+import { OmieEnvironmentService } from "./omie-environment.service";
 
 const https = require("node:https") as typeof import("node:https");
+
+beforeEach(() => {
+  process.env.OMIE_ENV = "PROD";
+  process.env.OMIE_SIOM2_APPID = "fictional-prod-app";
+  process.env.OMIE_SIOM2_AGENT_CODE = "fictional-agent";
+  process.env.OMIE_SIOM2_ENDPOINT ||= "https://www.mercado.omie.es/jsiom/webServices/SIOMServiceRouter";
+  process.env.DATABASE_URL ||= "postgresql://local/test";
+});
 
 const PASS_PHRASE = "test-passphrase";
 const P12_BUFFER = createTestPkcs12(PASS_PHRASE);
@@ -45,6 +54,7 @@ void describe("OmieSiom2ClientService.createSignedSoapRequest", () => {
     const signedSoap = await createService().createSignedSoapRequest("ServicioConsultaDatosUsuario");
 
     assert.match(signedSoap, /<ServicioConsultaDatosUsuario\b/);
+    assert.doesNotMatch(signedSoap, /fictional-prod-app|<AppId\b/i);
     assertSignedOmieSoap(signedSoap);
   });
 
@@ -63,8 +73,8 @@ void describe("OmieSiom2ClientService.createSignedSoapRequest", () => {
 
   void it("throws a clear error when the PKCS12 certificate is not configured", async () => {
     await assert.rejects(() => createService().createSignedSoapRequest("ServicioConsultaDatosUsuario"), {
-      name: "OmieSiom2ConnectionError",
-      message: "OMIE SIOM2 PKCS12 certificate is not configured"
+      name: "ServiceUnavailableException",
+      message: /OMIE_SIOM2_P12_PATH o OMIE_SIOM2_P12_BASE64/
     });
   });
 });
@@ -227,6 +237,123 @@ void describe("OmieSiom2ClientService.invokeRaw", () => {
 });
 
 void describe("OmieSiom2ClientService.request retry behavior", { concurrency: false }, () => {
+  void it("reserves by query code before the common POST and leaves auxiliary services outside 8101", async () => {
+    configurePkcs12Env();
+    const service = createService();
+    const limitedSoap = await service.createSignedSoapRequest("ServicioEjecucionConsultaEncolumnada",
+      '<MensajeEjecucionConsulta><CodConsulta v="5302"/><Parametros><Fec n="Fecha" v="2026-01-01"/></Parametros></MensajeEjecucionConsulta>');
+    const auxiliarySoap = await service.createSignedSoapRequest("ServicioConsultaDatosUsuario");
+    const ownRefreshSoap = await service.createSignedSoapRequest("ServicioEjecucionConsultaEncolumnada",
+      '<MensajeEjecucionConsulta><CodConsulta v="8101"/><Parametros/></MensajeEjecucionConsulta>');
+    const reserved: string[] = [];
+    const finished: string[] = [];
+    let posts = 0;
+    (service as any).minimumIntervals = {
+      waitForTurn: async (code: string) => { reserved.push(code); return { token: "test", environment: "PROD", code, keys: [] }; },
+      finish: async (reservation: { code: string }) => { finished.push(reservation.code); },
+      extendPending: async () => undefined
+    };
+    (service as any).getAgent = () => {
+      (service as any).minimumIdentity = { agentCode: "fictional-agent", certificateFingerprint: "a".repeat(64) };
+      return {};
+    };
+    (service as any).executeRequestOnce = async () => {
+      posts++;
+      return { statusCode: 200, statusMessage: "OK", headers: {}, body: "<ok/>", rawBody: Buffer.from("<ok/>") };
+    };
+    await service.request({ method: "POST", body: limitedSoap });
+    await service.request({ method: "POST", body: auxiliarySoap });
+    await service.request({ method: "POST", body: ownRefreshSoap });
+    assert.deepEqual(reserved, ["5302", "8101"]);
+    assert.deepEqual(finished, ["5302", "8101"]);
+    assert.equal(posts, 3);
+  });
+
+  void it("checks freshness before each coded reservation and skips it for 8101 itself", async () => {
+    const previous = process.env.OMIE_SIOM2_8101_ON_DEMAND_ENABLED;
+    process.env.OMIE_SIOM2_8101_ON_DEMAND_ENABLED = "true";
+    configurePkcs12Env();
+    const service = createService();
+    const checked: number[] = [];
+    let posts = 0;
+    (service as any).minimumIntervals = {
+      ensureFresh: async (maxAgeMs: number) => { checked.push(maxAgeMs); },
+      isFresh: async () => true,
+      waitForTurn: async (code: string, _identity: unknown, _timeout: number, _onWait: unknown, beforeReserve?: () => Promise<void>) => {
+        if (code !== "8101") { await beforeReserve?.(); await beforeReserve?.(); }
+        return { token: "test", environment: "PROD", code, keys: [] };
+      },
+      finish: async () => undefined,
+      extendPending: async () => undefined
+    };
+    (service as any).getAgent = () => {
+      (service as any).minimumIdentity = { agentCode: "fictional-agent", certificateFingerprint: "a".repeat(64) };
+      return {};
+    };
+    (service as any).executeRequestOnce = async () => {
+      posts++;
+      return { statusCode: 200, statusMessage: "OK", headers: {}, body: "<ok/>", rawBody: Buffer.from("<ok/>") };
+    };
+    try {
+      await service.request({ method: "POST", body: '<MensajeEjecucionConsulta><CodConsulta v="5202"/></MensajeEjecucionConsulta>' });
+      await service.request({ method: "POST", body: '<MensajeEjecucionConsulta><CodConsulta v="8101"/></MensajeEjecucionConsulta>' });
+      assert.deepEqual(checked, [60_000, 60_000]);
+      assert.equal(posts, 2);
+    } finally {
+      if (previous === undefined) delete process.env.OMIE_SIOM2_8101_ON_DEMAND_ENABLED;
+      else process.env.OMIE_SIOM2_8101_ON_DEMAND_ENABLED = previous;
+    }
+  });
+
+  void it("invalidates rules on verifiable HTTP 429 without replaying the rejected query", async () => {
+    configurePkcs12Env();
+    const service = createService();
+    const invalidated: string[] = [];
+    let posts = 0;
+    (service as any).minimumIntervals = {
+      waitForTurn: async (code: string) => ({ token: "test", environment: "PROD", code, keys: [] }),
+      finish: async () => undefined,
+      extendPending: async () => undefined,
+      invalidateForFrequency: async (code: string, reason: string) => { invalidated.push(`${code}:${reason}`); }
+    };
+    (service as any).getAgent = () => {
+      (service as any).minimumIdentity = { agentCode: "fictional-agent", certificateFingerprint: "a".repeat(64) };
+      return {};
+    };
+    (service as any).executeRequestOnce = async () => {
+      posts++;
+      return { statusCode: 429, statusMessage: "Too Many Requests", headers: {}, body: "", rawBody: Buffer.alloc(0) };
+    };
+    await service.request({ method: "POST", body: '<MensajeEjecucionConsulta><CodConsulta v="5202"/></MensajeEjecucionConsulta>' });
+    assert.deepEqual(invalidated, ["5202:HTTP 429"]);
+    assert.equal(posts, 1);
+  });
+  void it("applies Retry-After before the next 8101 POST through the shared barrier", async () => {
+    configurePkcs12Env();
+    const service = createService();
+    const events: string[] = [];
+    let until: Date | undefined;
+    (service as any).minimumIntervals = {
+      waitForRetryBarrier: async () => { events.push("barrier-check"); },
+      waitForTurn: async () => ({ token: "test", environment: "PROD", code: "8101", keys: [] }),
+      finish: async () => undefined,
+      extendPending: async () => undefined,
+      extendRetryBarrier: async (date: Date) => { until = date; },
+      invalidateForFrequency: async () => undefined
+    };
+    (service as any).getAgent = () => {
+      (service as any).minimumIdentity = { agentCode: "fictional-agent", certificateFingerprint: "a".repeat(64) };
+      return {};
+    };
+    (service as any).executeRequestOnce = async () => {
+      events.push("post");
+      return { statusCode: 429, statusMessage: "Too Many Requests", headers: { "retry-after": "120" }, body: "", rawBody: Buffer.alloc(0) };
+    };
+    const before = Date.now();
+    await service.request({ method: "POST", body: '<MensajeEjecucionConsulta><CodConsulta v="8101"/></MensajeEjecucionConsulta>' });
+    assert.deepEqual(events, ["barrier-check", "barrier-check", "post"]);
+    assert.ok(until && until.getTime() >= before + 120_000);
+  });
   let previousEnv: Record<(typeof OMIE_ENV_KEYS)[number], string | undefined>;
 
   beforeEach(() => {
@@ -259,6 +386,24 @@ void describe("OmieSiom2ClientService.request retry behavior", { concurrency: fa
     }
   });
 
+  void it("uses one attempt when retries are disabled for an isolated validation", async () => {
+    const previous = process.env.OMIE_SIOM2_DISABLE_RETRIES;
+    process.env.OMIE_SIOM2_DISABLE_RETRIES = "true";
+    const harness = createRetryHarness([
+      { kind: "error", code: "EAI_AGAIN", message: "temporary DNS error" },
+      { kind: "success", body: "<ok>unexpected retry</ok>" }
+    ]);
+    try {
+      await assert.rejects(() => harness.service.request({ method: "POST" }), { message: "temporary DNS error" });
+      assert.equal(harness.calls.length, 1);
+      assert.equal(harness.logs.some((entry) => entry.message.includes("attempt=1/1")), true);
+    } finally {
+      harness.restore();
+      if (previous === undefined) delete process.env.OMIE_SIOM2_DISABLE_RETRIES;
+      else process.env.OMIE_SIOM2_DISABLE_RETRIES = previous;
+    }
+  });
+
   void it("succeeds on the first attempt without retries", async () => {
     const harness = createRetryHarness([{ kind: "success", body: "<ok>first</ok>" }]);
 
@@ -268,10 +413,55 @@ void describe("OmieSiom2ClientService.request retry behavior", { concurrency: fa
       assert.equal(harness.calls.length, 1);
       assert.equal(response.body, "<ok>first</ok>");
       assert.equal(response.statusCode, 200);
+      const sentHeaders = (harness.calls[0].options as { headers: Record<string, string> }).headers;
+      assert.equal(sentHeaders.AppId, "fictional-prod-app");
       assert.equal(harness.logs.some((entry) => entry.message.includes("attempt=1/3")), true);
       assert.equal(harness.logs.some((entry) => entry.message.includes("retry")), false);
     } finally {
       harness.restore();
+    }
+  });
+
+  void it("uses the active profile AppId and replaces a caller supplied value", async () => {
+    const previous = {
+      environment: process.env.OMIE_ENV,
+      endpoint: process.env.OMIE_SIOM2_TEST_ENDPOINT,
+      appId: process.env.OMIE_SIOM2_TEST_APPID,
+      path: process.env.OMIE_SIOM2_TEST_P12_PATH,
+      base64: process.env.OMIE_SIOM2_TEST_P12_BASE64,
+      passphrase: process.env.OMIE_SIOM2_TEST_P12_PASSPHRASE
+    };
+    try {
+      process.env.OMIE_ENV = "TEST";
+      process.env.OMIE_SIOM2_TEST_ENDPOINT = "https://test.example/siom";
+      process.env.OMIE_SIOM2_TEST_APPID = "fictional-test-app";
+      process.env.OMIE_SIOM2_TEST_AGENT_CODE = "fictional-agent";
+      process.env.OMIE_SIOM2_TEST_P12_BASE64 = P12_BUFFER.toString("base64");
+      process.env.OMIE_SIOM2_TEST_P12_PASSPHRASE = PASS_PHRASE;
+      const service = createService();
+      const sent: Array<{ url: string; headers: Record<string, string> }> = [];
+      (service as any).getAgent = () => ({});
+      (service as any).executeRequestOnce = async (url: URL, options: { headers: Record<string, string> }) => {
+        sent.push({ url: url.href, headers: options.headers });
+        return { statusCode: 200, headers: {}, body: "<ok/>" };
+      };
+      await service.request({ headers: { appid: "wrong-value" } });
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].url, "https://test.example/siom");
+      assert.deepEqual(Object.keys(sent[0].headers).filter((key) => key.toLowerCase() === "appid"), ["AppId"]);
+      assert.equal(sent[0].headers.AppId, "fictional-test-app");
+    } finally {
+      for (const [key, value] of Object.entries({
+        OMIE_ENV: previous.environment,
+        OMIE_SIOM2_TEST_ENDPOINT: previous.endpoint,
+        OMIE_SIOM2_TEST_APPID: previous.appId,
+        OMIE_SIOM2_TEST_P12_PATH: previous.path,
+        OMIE_SIOM2_TEST_P12_BASE64: previous.base64,
+        OMIE_SIOM2_TEST_P12_PASSPHRASE: previous.passphrase
+      })) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 
@@ -415,7 +605,7 @@ void describe("OmieSiom2ClientService.request retry behavior", { concurrency: fa
 });
 
 function createService() {
-  return new OmieSiom2ClientService(new OmieSoapBuilder(), new OmieXmlSigner());
+  return new OmieSiom2ClientService(new OmieSoapBuilder(), new OmieXmlSigner(), new OmieEnvironmentService());
 }
 
 type RetryOutcome =
@@ -538,7 +728,7 @@ class CapturingOmieSiom2ClientService extends OmieSiom2ClientService {
   lastRequest?: OmieSiom2RequestOptions;
 
   constructor() {
-    super(new OmieSoapBuilder(), new OmieXmlSigner());
+    super(new OmieSoapBuilder(), new OmieXmlSigner(), new OmieEnvironmentService());
   }
 
   override async request(options: OmieSiom2RequestOptions = {}): Promise<OmieSiom2Response> {

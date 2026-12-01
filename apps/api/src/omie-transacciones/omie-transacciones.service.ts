@@ -1,9 +1,15 @@
-import { BadGatewayException, BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { OmieDownloadEstado, Prisma } from "@prisma/client";
-import { createHash } from "node:crypto";
+import { BadGatewayException, BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from "@nestjs/common";
+import { OmieDownloadEstado, Prisma, type OmieDownloadClaim } from "@prisma/client";
+import { createHash, randomUUID } from "node:crypto";
 import { OmieSiom2ClientService } from "../omie-siom2/omie-siom2-client.service";
+import { OmieExclusionDeferredError } from "../omie-siom2/omie-exclusion.service";
+import { recordOmieDownloadAttempt } from "../omie-siom2/omie-download-attempt";
+import { validateEncolumnadaExecution } from "../omie-siom2/omie-encolumnada-validation";
 import type { OmieConsultaEncolumnadaColumna, OmieConsultaEncolumnadaFila } from "../omie-siom2/omie-siom2.types";
 import { PrismaService } from "../prisma/prisma.service";
+import { attachOmieDownloadId, fencedTransaction, fencedWrite } from "../omie-descargas/omie-download-claim.service";
+import { OmieDownloadClaimService } from "../omie-descargas/omie-download-claim.service";
+import { currentOmieOperationId } from "../omie-siom2/omie-operation-context";
 
 const OMIE_TRANSACCIONES_CODIGO = "4121";
 const OMIE_TRANSACCIONES_DESCRIPCION = "Historico de Transacciones";
@@ -87,7 +93,8 @@ export type OmieTransactionStagingRow = {
 export class OmieTransaccionesService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly omieSiom2ClientService: OmieSiom2ClientService
+    private readonly omieSiom2ClientService: OmieSiom2ClientService,
+    @Optional() private readonly claims?: OmieDownloadClaimService
   ) {}
 
   async descargarHistorico(fechaDesde: string, fechaHasta: string, options: SyncOptions = {}) {
@@ -104,21 +111,8 @@ export class OmieTransaccionesService {
 
     const current = await this.findLatestDownload(range.fechaDesdeDate, range.fechaHastaDate);
     const download = current
-      ? await this.prisma.omieTransactionDownload.update({
-          where: { id: current.id },
-          data: {
-            fechaDescarga: startedAt,
-            estado: OmieDownloadEstado.DESCARGANDO,
-            registros: 0,
-            diasConsultados: range.fechas.length,
-            columnas: Prisma.JsonNull,
-            resumenEstructura: Prisma.JsonNull,
-            hashContenido: null,
-            nombreFichero: null,
-            mensajeError: null
-          }
-        })
-      : await this.prisma.omieTransactionDownload.create({
+      ? current
+      : await fencedWrite(this.prisma, (tx) => tx.omieTransactionDownload.create({
           data: {
             codigoConsulta: OMIE_TRANSACCIONES_CODIGO,
             fechaDesde: range.fechaDesdeDate,
@@ -127,8 +121,11 @@ export class OmieTransaccionesService {
             estado: OmieDownloadEstado.DESCARGANDO,
             diasConsultados: range.fechas.length
           }
-        });
+        }));
+    await attachOmieDownloadId(download.id);
 
+    const dailyClaims: Array<{ row: OmieDownloadClaim; stop: () => void }> = [];
+    let failed = false;
     try {
       const xmlParts: string[] = [];
       const daySummaries: DayExecutionSummary[] = [];
@@ -137,9 +134,13 @@ export class OmieTransaccionesService {
       let rowIndex = 1;
 
       for (const fecha of range.fechas) {
-        const result = await this.omieSiom2ClientService.ejecutarConsultaEncolumnada(OMIE_TRANSACCIONES_CODIGO, {
-          DiaContrato: fecha
-        });
+        const executeDay = () => this.omieSiom2ClientService.ejecutarConsultaEncolumnada(OMIE_TRANSACCIONES_CODIGO, { DiaContrato: fecha });
+        const daily = this.claims ? await this.claims.claimHistoricalDay(fecha, currentOmieOperationId() ?? randomUUID()) : null;
+        if (daily && !daily.acquired) throw new ConflictException({ message: "Consulta histórica equivalente en curso o interrumpida.",
+          operationId: daily.row.operationId, status: daily.row.status, leaseUntil: daily.row.leaseUntil.toISOString() });
+        if (daily) dailyClaims.push({ row: daily.row, stop: this.claims!.keepAlive(daily.row) });
+        const result = await executeDay();
+        validateEncolumnadaExecution(result, OMIE_TRANSACCIONES_CODIGO, { DiaContrato: fecha });
         const filas = result.filas ?? [];
         const columnas = normalizeColumns(result.columnas ?? inferColumnsFromRows(filas));
         columnasPorDia.push(...columnas);
@@ -181,8 +182,24 @@ export class OmieTransaccionesService {
         .digest("hex");
       const fechaDescarga = new Date();
       const nombreFichero = buildNombreFichero(fechaDesde, fechaHasta);
+      // An empty day inside a historical range must not erase previously saved
+      // rows from that day when other days in the range returned new rows.
+      if (daySummaries.some((day) => day.registros === 0) && current?.registros) {
+        await recordOmieDownloadAttempt({ kind: "transacciones", downloadId: download.id, startedAt,
+          outcome: "EMPTY_PRESERVED", previousDownloadAt: current.fechaDescarga,
+          reason: "Al menos un día devolvió una respuesta vacía válida; el rango anterior no ha sido reemplazado." });
+        const restored = await fencedWrite(this.prisma, (tx) => tx.omieTransactionDownload.update({ where: { id: download.id }, data: {
+          estado: current.estado, fechaDescarga: current.fechaDescarga, registros: current.registros,
+          diasConsultados: current.diasConsultados,
+          columnas: current.columnas === null ? Prisma.JsonNull : current.columnas as Prisma.InputJsonValue,
+          resumenEstructura: current.resumenEstructura === null ? Prisma.JsonNull : current.resumenEstructura as Prisma.InputJsonValue,
+          hashContenido: current.hashContenido, nombreFichero: current.nombreFichero, mensajeError: current.mensajeError
+        } }));
+        return { message: "Hay al menos un día con respuesta vacía válida; se conservan los datos del rango anterior, sin reemplazarlos.",
+          download: serializeTransactionDownload(restored), resumenEstructura: current.resumenEstructura };
+      }
 
-      const processedDownload = await this.prisma.$transaction(async (tx) => {
+      const processedDownload = await fencedTransaction(this.prisma, async (tx) => {
         await tx.omieTransactionStaging.deleteMany({ where: { downloadId: download.id } });
         await createManyStagingRows(tx, stagingRows);
         return tx.omieTransactionDownload.update({
@@ -207,15 +224,44 @@ export class OmieTransaccionesService {
         resumenEstructura
       };
     } catch (error) {
+      failed = true;
+      if (error instanceof OmieExclusionDeferredError) {
+        await fencedWrite(this.prisma, (tx) => tx.omieTransactionDownload.update({ where: { id: download.id }, data: {
+          estado: current?.estado ?? OmieDownloadEstado.PENDIENTE,
+          fechaDescarga: current?.fechaDescarga ?? download.fechaDescarga,
+          registros: current?.registros ?? 0,
+          diasConsultados: current?.diasConsultados ?? download.diasConsultados,
+          columnas: current?.columnas === null || !current ? Prisma.JsonNull : current.columnas as Prisma.InputJsonValue,
+          resumenEstructura: current?.resumenEstructura === null || !current ? Prisma.JsonNull : current.resumenEstructura as Prisma.InputJsonValue,
+          hashContenido: current?.hashContenido ?? null,
+          nombreFichero: current?.nombreFichero ?? null,
+          mensajeError: current?.mensajeError ?? (current ? null : error.message)
+        } }));
+        throw error;
+      }
       const message = error instanceof Error ? error.message : String(error);
-      await this.prisma.omieTransactionDownload.update({
+      await fencedWrite(this.prisma, (tx) => tx.omieTransactionDownload.update({
         where: { id: download.id },
         data: {
-          estado: OmieDownloadEstado.ERROR,
-          mensajeError: message.slice(0, 4000)
+          estado: current?.registros ? current.estado : OmieDownloadEstado.ERROR,
+          fechaDescarga: current?.registros ? current.fechaDescarga : download.fechaDescarga,
+          registros: current?.registros ?? 0,
+          diasConsultados: current?.registros ? current.diasConsultados : download.diasConsultados,
+          columnas: current?.registros && current.columnas !== null ? current.columnas as Prisma.InputJsonValue : Prisma.JsonNull,
+          resumenEstructura: current?.registros && current.resumenEstructura !== null ? current.resumenEstructura as Prisma.InputJsonValue : Prisma.JsonNull,
+          hashContenido: current?.registros ? current.hashContenido : null,
+          nombreFichero: current?.registros ? current.nombreFichero : null,
+          mensajeError: current?.registros ? current.mensajeError : message.slice(0, 4000)
         }
-      });
+      }));
+      await recordOmieDownloadAttempt({ kind: "transacciones", downloadId: download.id, startedAt,
+        outcome: "ERROR", reason: message, previousDownloadAt: current?.fechaDescarga });
       throw new BadGatewayException(message || "Error descargando historico de transacciones OMIE.");
+    } finally {
+      for (const claim of dailyClaims) {
+        claim.stop();
+        await this.claims!.complete(claim.row, failed ? "ERROR" : "DONE");
+      }
     }
   }
 

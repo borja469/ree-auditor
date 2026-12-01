@@ -3,14 +3,15 @@ import assert from "node:assert/strict";
 import { DOMParser } from "@xmldom/xmldom";
 import type { Element as XmlElement, Node as XmlNode } from "@xmldom/xmldom";
 import * as forge from "node-forge";
+import { SignedXml } from "xml-crypto";
 import { OmieSoapBuilder, OMIE_SOAP11_NAMESPACE } from "../soap/omie-soap-builder";
 import {
   OMIE_SOAP_BODY_ID,
   OMIE_SOAP_SECURITY_NAMESPACE,
   OMIE_XMLDSIG_C14N,
   OMIE_XMLDSIG_NAMESPACE,
-  OMIE_XMLDSIG_RSA_SHA1,
-  OMIE_XMLDSIG_SHA1,
+  OMIE_XMLDSIG_RSA_SHA256,
+  OMIE_XMLDSIG_SHA256,
   OmieXmlSigner
 } from "./omie-xml-signer";
 
@@ -47,14 +48,14 @@ void describe("OmieXmlSigner", () => {
     );
     assert.equal(
       requiredElement(findFirst(signedInfo, "SignatureMethod", OMIE_XMLDSIG_NAMESPACE), "Expected ds:SignatureMethod").getAttribute("Algorithm"),
-      OMIE_XMLDSIG_RSA_SHA1
+      OMIE_XMLDSIG_RSA_SHA256
     );
 
     const reference = requiredElement(findFirst(signedInfo, "Reference", OMIE_XMLDSIG_NAMESPACE), "Expected ds:Reference");
     assert.equal(reference.getAttribute("URI"), `#${OMIE_SOAP_BODY_ID}`);
     assert.equal(
       requiredElement(findFirst(reference, "DigestMethod", OMIE_XMLDSIG_NAMESPACE), "Expected ds:DigestMethod").getAttribute("Algorithm"),
-      OMIE_XMLDSIG_SHA1
+      OMIE_XMLDSIG_SHA256
     );
     assert.ok(requiredElement(findFirst(reference, "DigestValue", OMIE_XMLDSIG_NAMESPACE), "Expected ds:DigestValue").textContent?.trim());
 
@@ -64,6 +65,25 @@ void describe("OmieXmlSigner", () => {
     const keyInfo = requiredElement(findFirst(signature, "KeyInfo", OMIE_XMLDSIG_NAMESPACE), "Expected ds:KeyInfo");
     const x509Certificate = requiredElement(findFirst(keyInfo, "X509Certificate", OMIE_XMLDSIG_NAMESPACE), "Expected ds:X509Certificate");
     assert.ok(x509Certificate.textContent?.trim());
+  });
+
+  void it("cryptographically verifies a SHA256 signature and rejects a changed SOAP body", async () => {
+    const soapXml = soapBuilder.buildEnvelope("ServicioConsultaDatosUsuario", "<IdUsuario>123</IdUsuario>");
+    const signedXml = await signer.signSoapEnvelope(soapXml, p12Buffer, passphrase);
+    const doc = new DOMParser().parseFromString(signedXml, "text/xml");
+    const signature = requiredElement(doc.getElementsByTagNameNS(OMIE_XMLDSIG_NAMESPACE, "Signature").item(0), "Expected ds:Signature");
+    const certValue = requiredElement(findFirst(signature, "X509Certificate", OMIE_XMLDSIG_NAMESPACE), "Expected ds:X509Certificate").textContent?.trim();
+    assert.ok(certValue);
+    const certificatePem = `-----BEGIN CERTIFICATE-----\n${certValue}\n-----END CERTIFICATE-----`;
+    const verify = (xml: string) => {
+      const verifier = new SignedXml({ publicCert: certificatePem });
+      verifier.loadSignature(signature);
+      return verifier.checkSignature(xml);
+    };
+    assert.equal(verify(signedXml), true);
+    const alteredXml = signedXml.replace("<IdUsuario>123</IdUsuario>", "<IdUsuario>124</IdUsuario>");
+    assert.notEqual(alteredXml, signedXml);
+    assert.equal(verify(alteredXml), false);
   });
 });
 

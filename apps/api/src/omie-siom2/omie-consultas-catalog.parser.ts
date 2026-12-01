@@ -1,6 +1,7 @@
 import { DOMParser } from "@xmldom/xmldom";
 import type { Document as XmlDocument, Element as XmlElement, Node as XmlNode } from "@xmldom/xmldom";
 import type { OmieConsultaCatalogoColumna, OmieConsultaCatalogoParametro } from "./omie-siom2.types";
+import { validateRespuestaElements } from "./omie-encolumnada-validation";
 
 export type OmieConsultaDirectorioItem = {
   codigo: string;
@@ -117,8 +118,26 @@ function extractSelecciones(element: XmlElement) {
 
 function findPayloadRoot(xml: string, rootName: string): XmlElement {
   const doc = parseXml(xml);
+  const documentRoot = requireDocumentElement(doc);
+  if (localName(documentRoot) !== "Envelope" && localName(documentRoot) !== rootName) {
+    throw new OmieConsultasCatalogParserError(`Documento inesperado para ${rootName}.`);
+  }
+  if (localName(documentRoot) === "Envelope") {
+    if (documentRoot.namespaceURI !== "http://schemas.xmlsoap.org/soap/envelope/") {
+      throw new OmieConsultasCatalogParserError(`Namespace SOAP inesperado para ${rootName}.`);
+    }
+    const body = firstDirectElementChild(documentRoot, "Body");
+    if (body?.namespaceURI !== documentRoot.namespaceURI) throw new OmieConsultasCatalogParserError("Body SOAP inesperado.");
+    const response = body && directElementChildren(body);
+    const expectedService = rootName === "RespuestaConfiguracionConsulta"
+      ? "ServicioConsultaConfiguracionConsultaResponse" : "ServicioConsultaDirectorioConsultasResponse";
+    if (!body || response?.length !== 1 || localName(response[0]) !== expectedService) {
+      throw new OmieConsultasCatalogParserError(`Respuesta SOAP inesperada para ${rootName}, o SOAP Fault.`);
+    }
+  }
   const root = firstDescendantByLocalName(requireDocumentElement(doc), rootName);
   if (root) {
+    validateRespuestaElements(root, rootName);
     return root;
   }
 
@@ -128,6 +147,7 @@ function findPayloadRoot(xml: string, rootName: string): XmlElement {
     const embeddedDoc = parseXml(embeddedXml);
     const embeddedRoot = firstDescendantByLocalName(requireDocumentElement(embeddedDoc), rootName);
     if (embeddedRoot) {
+      validateRespuestaElements(embeddedRoot, rootName);
       return embeddedRoot;
     }
   }

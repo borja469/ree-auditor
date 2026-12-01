@@ -6,8 +6,8 @@ import { OMIE_SOAP11_NAMESPACE } from "../soap/omie-soap-builder";
 
 export const OMIE_SOAP_SECURITY_NAMESPACE = "http://schemas.xmlsoap.org/soap/security/2000-12";
 export const OMIE_XMLDSIG_NAMESPACE = "http://www.w3.org/2000/09/xmldsig#";
-export const OMIE_XMLDSIG_RSA_SHA1 = "http://www.w3.org/2000/09/xmldsig#rsa-sha1";
-export const OMIE_XMLDSIG_SHA1 = "http://www.w3.org/2000/09/xmldsig#sha1";
+export const OMIE_XMLDSIG_RSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
+export const OMIE_XMLDSIG_SHA256 = "http://www.w3.org/2001/04/xmlenc#sha256";
 export const OMIE_XMLDSIG_C14N = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315";
 export const OMIE_SOAP_BODY_ID = "DS-OMEL";
 
@@ -29,7 +29,7 @@ export class OmieXmlSigner {
     const signer = new SignedXml({
       privateKey: privateKeyPem,
       publicCert: certificatePem,
-      signatureAlgorithm: OMIE_XMLDSIG_RSA_SHA1,
+      signatureAlgorithm: OMIE_XMLDSIG_RSA_SHA256,
       canonicalizationAlgorithm: OMIE_XMLDSIG_C14N,
       idAttribute: "id",
       getKeyInfoContent: ({ prefix } = {}) => buildX509KeyInfo(stripPemCertificate(certificatePem), prefix)
@@ -38,7 +38,7 @@ export class OmieXmlSigner {
     signer.addReference({
       xpath: SOAP_BODY_XPATH,
       transforms: [OMIE_XMLDSIG_C14N],
-      digestAlgorithm: OMIE_XMLDSIG_SHA1
+      digestAlgorithm: OMIE_XMLDSIG_SHA256
     });
 
     signer.computeSignature(serializeXml(doc), {

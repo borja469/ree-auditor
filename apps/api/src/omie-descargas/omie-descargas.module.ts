@@ -6,10 +6,12 @@ import { OmieTransaccionesModule } from "../omie-transacciones/omie-transaccione
 import { OmieDescargasSchedulerService } from "./omie-descargas-scheduler.service";
 import { OmieDescargasController } from "./omie-descargas.controller";
 import { OmieDescargasService } from "./omie-descargas.service";
+import { OmieDeferredDownloadService } from "./omie-deferred-download.service";
+import { OmieSiom2Module } from "../omie-siom2/omie-siom2.module";
 
 @Module({
-  imports: [OmieProgramasModule, OmiePreciosModule, OmieTransaccionesModule, OmieReerModule],
+  imports: [OmieProgramasModule, OmiePreciosModule, OmieTransaccionesModule, OmieReerModule, OmieSiom2Module],
   controllers: [OmieDescargasController],
-  providers: [OmieDescargasSchedulerService, OmieDescargasService]
+  providers: [OmieDescargasSchedulerService, OmieDescargasService, OmieDeferredDownloadService]
 })
 export class OmieDescargasModule {}
