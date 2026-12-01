@@ -1,4 +1,4 @@
-// One-time PROD bootstrap. Run from the repository root with automation off.
+// One-time PROD bootstrap. Run from the repository root with the API stopped.
 // Sends at most one 8101 and, only after accepting it, one 8100.
 require('@nestjs/common').Logger.overrideLogger(false);
 const { request } = require('node:https');
@@ -56,18 +56,32 @@ async function main() {
   const environment = new OmieEnvironmentService();
   const profile = environment.requireProfile();
   if (profile.environment !== 'PROD' || profile.endpoint !== ENDPOINT) throw new Error('Se requiere el perfil OMIE PROD esperado.');
-  if (process.env.OMIE_SIOM2_8100_BLOCK_ENABLED !== 'false' || process.env.OMIE_SIOM2_8101_ON_DEMAND_ENABLED !== 'false') {
-    throw new Error('Mantén los controles automáticos desactivados durante el bootstrap.');
+  const block8100 = process.env.OMIE_SIOM2_8100_BLOCK_ENABLED;
+  const onDemand8101 = process.env.OMIE_SIOM2_8101_ON_DEMAND_ENABLED;
+  if (!['true', 'false'].includes(block8100) || !['true', 'false'].includes(onDemand8101)) {
+    throw new Error('Falta la configuración de los controles 8100/8101.');
   }
-  const db = new PrismaService();
+  process.env.OMIE_SIOM2_8100_BLOCK_ENABLED = 'false';
+  process.env.OMIE_SIOM2_8101_ON_DEMAND_ENABLED = 'false';
+  let db;
+  let automationPaused = false;
   try {
-    const automation = await db.omieAutomationConfig.findUnique({ where: { id: 1 }, select: { active: true } });
-    if (automation?.active) throw new Error('Automatización OMIE activa; bootstrap cancelado.');
+    db = new PrismaService();
     const [minimumSnapshot, exclusionSnapshot] = await Promise.all([
       db.omieSiom2MinimumSnapshot.findUnique({ where: { environment: 'PROD' }, select: { obtainedAt: true } }),
       db.omieSiom2ExclusionSnapshot.findUnique({ where: { environment: 'PROD' }, select: { obtainedAt: true } })
     ]);
     if (exclusionSnapshot) throw new Error('Ya existe un snapshot 8100 PROD; bootstrap finalizado.');
+
+    const automation = await db.omieAutomationConfig.findUnique({ where: { id: 1 }, select: { active: true } });
+    if (automation?.active) {
+      const paused = await db.omieAutomationConfig.updateMany({
+        where: { id: 1, active: true }, data: { active: false }
+      });
+      if (paused.count !== 1) throw new Error('No se pudo pausar la automatización OMIE.');
+      automationPaused = true;
+      console.log('Automatización OMIE pausada temporalmente.');
+    }
 
     const minimum = new OmieMinimumIntervalService(db, environment);
     const exclusions = new OmieExclusionService(db, environment);
@@ -107,7 +121,19 @@ async function main() {
       throw error;
     }
   } finally {
-    await db.$disconnect();
+    try {
+      if (automationPaused) {
+        await db.omieAutomationConfig.update({ where: { id: 1 }, data: { active: true } });
+        console.log('Automatización OMIE restaurada.');
+      }
+    } finally {
+      try {
+        if (db) await db.$disconnect();
+      } finally {
+        process.env.OMIE_SIOM2_8100_BLOCK_ENABLED = block8100;
+        process.env.OMIE_SIOM2_8101_ON_DEMAND_ENABLED = onDemand8101;
+      }
+    }
   }
 }
 
