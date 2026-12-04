@@ -16,7 +16,8 @@ export function normalizeOmieEnergiaUnidad(value?: string): OmieEnergiaUnidad {
 }
 export const OMIE_ENERGIA_UMEDIDA = "E";
 export const OMIE_ENERGIA_RESOLUCION = "PT15M" as const;
-export const OMIE_ENERGIA_DEFAULT_PHF_SESIONES = ["01", "02", "03", "04", "05", "06"] as const;
+export const OMIE_INTRADAY_ACTIVE_SESSIONS = ["01", "02", "03"] as const;
+export const OMIE_ENERGIA_DEFAULT_PHF_SESIONES = OMIE_INTRADAY_ACTIVE_SESSIONS;
 
 export type OmieEnergiaPeriodo = {
   periodo: number;
@@ -121,7 +122,17 @@ export function parseOmieEnergiaSesionList(value: string | undefined): string[] 
     .filter(Boolean)
     .map(normalizeOmieEnergiaSesion);
 
-  return [...new Set(sesiones)].sort((left, right) => Number(left) - Number(right));
+  return [...new Set(sesiones)]
+    .filter((sesion) => OMIE_INTRADAY_ACTIVE_SESSIONS.some((active) => active === sesion))
+    .sort((left, right) => Number(left) - Number(right));
+}
+
+export function requireActiveOmieIntradaySession(value: string): string {
+  const sesion = normalizeOmieEnergiaSesion(value);
+  if (!OMIE_INTRADAY_ACTIVE_SESSIONS.some((active) => active === sesion)) {
+    throw new OmieEnergiaTransformError(`La sesión intradiaria ${sesion} no está habilitada; solo se consultan 01, 02 y 03.`);
+  }
+  return sesion;
 }
 
 export function normalizeOmieEnergiaSesion(value: string): string {

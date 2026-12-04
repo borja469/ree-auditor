@@ -1460,6 +1460,7 @@ model AnnualReportRetributionPrice {
 model OmieAutomationConfig {
   id         Int      @id @default(1)
   active     Boolean  @default(false)
+  skipProcessed Boolean @default(true) @map("skip_processed")
   daysBack   Int      @default(3) @map("days_back")
   session1   String?  @db.VarChar(5)
   session2   String?  @db.VarChar(5)

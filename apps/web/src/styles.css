@@ -12129,12 +12129,6 @@ select:disabled {
 .omie-restrictions tbody tr:hover { background: #f8fbfc; }
 .omie-restrictions td { font-size: .81rem; }
 
-.omie-download-results-wrap { max-width: 100%; overflow-x: auto; border: 1px solid #dce6eb; border-radius: 8px; }
-.omie-download-results-table { width: 100%; min-width: 760px; border-collapse: collapse; }
-.omie-download-results-table th { padding: 9px 10px; background: #f0f6f8; color: #2c5264; font-size: .73rem; text-align: left; white-space: nowrap; }
-.omie-download-results-table td { padding: 9px 10px; border-top: 1px solid #e5edf0; color: #28485a; font-size: .8rem; vertical-align: top; }
-.omie-download-results-table tbody tr:hover { background: #f8fbfc; }
-.omie-download-results-table td:nth-child(7) { min-width: 230px; max-width: 440px; line-height: 1.4; overflow-wrap: anywhere; }
 .omie-result-status { padding: 5px 9px; font-size: .71rem; }
 .omie-result-status.procesado { background: #e8f5ec; color: #17633c; border-color: #b7d9c2; }
 .omie-result-status.sin_datos, .omie-result-status.omitido { background: #f1f4f6; color: #4b6170; border-color: #d9e1e6; }
@@ -12269,4 +12263,18 @@ select:disabled {
 }
 @media (max-width: 480px) {
   .omie-download-command-grid .omie-control-panel > .omie-toolbar { grid-template-columns: minmax(0, 1fr); }
+}
+.omie-skip-processed-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0.9rem 0 0.3rem;
+  cursor: pointer;
+}
+
+.omie-skip-processed-toggle input {
+  width: 1.1rem;
+  height: 1.1rem;
+  flex: none;
+  accent-color: var(--color-primary, #276cba);
 }

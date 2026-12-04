@@ -149,7 +149,6 @@ import {
   type OmieDownloadDocumentType,
   type OmieDownloadExecuteRequest,
   type OmieDownloadModulo,
-  type OmieDailyBulkDownloadResponse,
   type OmieBatchJob,
   type OmieAnalisisMensualResponse,
   type OmieComprobacionLiquidacionesResponse,
@@ -376,7 +375,6 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
     const today = getTodayInputValue();
     return { codigoOmie: "5302", fecha: today, fechaDesde: today, fechaHasta: today, sesion: "01" };
   });
-  const [latestOmieDailyBulkDownload, setLatestOmieDailyBulkDownload] = useState<OmieDailyBulkDownloadResponse>();
   const [omieDownloadFeedback, setOmieDownloadFeedback] = useState<Message>();
   const [selectedOmieDownloadDetail, setSelectedOmieDownloadDetail] = useState<OmieDownloadDetail>();
   const [omieTransactionFilters, setOmieTransactionFilters] = useState<OmieTransactionDownloadFilters>({});
@@ -837,7 +835,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
 
     try {
       const daysBack = omieAutomationConfig?.daysBack ?? 3;
-      const job = await executeOmieAutomation(daysBack);
+      const job = await executeOmieAutomation(daysBack, omieAutomationConfig?.skipProcessed ?? true);
       setSelectedOmieBatchJobId(job.id);
       setMessage({
         tone: "info",
@@ -874,7 +872,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
     }
   }
 
-  async function executeOmieDownloadDraft(force = false) {
+  async function executeOmieDownloadDraft() {
     const stopLoading = beginDataRefresh();
     if (!stopLoading) {
       return;
@@ -890,7 +888,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
         return;
       }
 
-      const response = await executeOmieDescarga(request, force);
+      const response = await executeOmieDescarga(request, true, omieAutomationConfig?.skipProcessed ?? true);
       setSelectedOmieDownloadDetail(response.download);
       await refreshAfterOmieDownload(response.download);
       const feedback: Message = {
@@ -908,7 +906,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
     }
   }
 
-  async function executeOmieDailyBulkDownload(force = false) {
+  async function executeOmieDailyBulkDownload() {
     const stopLoading = beginDataRefresh();
     if (!stopLoading) {
       return;
@@ -924,7 +922,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
         return;
       }
 
-      const job = await executeOmieDescargaDiaria(fecha, force);
+      const job = await executeOmieDescargaDiaria(fecha, true, omieAutomationConfig?.skipProcessed ?? true);
       setSelectedOmieBatchJobId(job.id);
       setOmieDownloadFilters((current) => ({
         ...current,
@@ -947,9 +945,8 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
   }
 
   async function onOmieBatchFinished(job: OmieBatchJob) {
-    if (job.summary) {
-      if (job.kind === "DAY") setLatestOmieDailyBulkDownload(job.summary as OmieDailyBulkDownloadResponse);
-      else setLatestOmieAutomationRun(job.summary as OmieAutomationRunResponse);
+    if (job.summary && job.kind === "AUTOMATION") {
+      setLatestOmieAutomationRun(job.summary as OmieAutomationRunResponse);
     }
     try {
       setOmieDescargas(await getOmieDescargasControl(omieDownloadFilters));
@@ -965,7 +962,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
     }
 
     try {
-      const response = force ? await redownloadOmieDescarga(row.id) : await reprocessOmieDescarga(row.id);
+      const response = force ? await redownloadOmieDescarga(row.id, omieAutomationConfig?.skipProcessed ?? true) : await reprocessOmieDescarga(row.id);
       setSelectedOmieDownloadDetail(response.download);
       await refreshAfterOmieDownload(response.download);
       setMessage({
@@ -2698,7 +2695,6 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
               filters={omieDownloadFilters}
               draft={omieDownloadDraft}
               detail={selectedOmieDownloadDetail}
-              latestDailyBulkDownload={latestOmieDailyBulkDownload}
               latestAutomationRun={latestOmieAutomationRun}
               selectedJobId={selectedOmieBatchJobId}
               onJobFinished={onOmieBatchFinished}
@@ -2709,10 +2705,8 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
               onFiltersChange={setOmieDownloadFilters}
               onDraftChange={(value) => { setOmieDownloadDraft(value); setOmieDownloadFeedback(undefined); }}
               onApply={() => refreshOmieDescargas(omieDownloadFilters)}
-              onDownload={() => executeOmieDownloadDraft(false)}
-              onForceDownload={() => executeOmieDownloadDraft(true)}
-              onDownloadDay={() => executeOmieDailyBulkDownload(false)}
-              onForceDownloadDay={() => executeOmieDailyBulkDownload(true)}
+              onDownload={executeOmieDownloadDraft}
+              onDownloadDay={executeOmieDailyBulkDownload}
               onShowDetail={showOmieDownloadDetail}
               onCloseDetail={() => setSelectedOmieDownloadDetail(undefined)}
               onReprocess={(row) => syncOmieDownload(row, false)}

@@ -13,15 +13,58 @@ void describe("omie descargas automatizacion", () => {
   void it("incluye PVD y PHF de compra y venta una sola vez por unidad, con precios compartidos", () => {
     const tasks = buildDailyBulkTasks("2026-10-16");
     const programs = tasks.filter((item) => item.modulo === "Programas");
-    assert.equal(programs.length, 18);
+    assert.equal(programs.length, 10);
     for (const unit of ["STROC01", "STRRE01"]) {
       const own = programs.filter((item) => item.uOfertante === unit);
-      assert.equal(own.length, 9);
-      assert.deepEqual(own.map((item) => item.sesion), [null, "01", "02", "03", "04", "05", "06", "07", null]);
+      assert.equal(own.length, 5);
+      assert.deepEqual(own.map((item) => item.sesion), [null, "01", "02", "03", null]);
       assert.ok(own.every((item) => item.request.uOfertante === unit));
     }
     assert.equal(tasks.filter((item) => item.codigoOmie === "5202").length, 1);
     assert.equal(tasks.filter((item) => item.codigoOmie === "5219").length, 2);
+    assert.deepEqual(tasks.filter((item) => item.codigoOmie === "5603").map((item) => item.sesion), ["01", "02", "03"]);
+  });
+
+  void it("bloquea descargas manuales de sesiones retiradas antes de reclamar o consultar OMIE", async () => {
+    const service = new OmieDescargasService({} as never, {} as never, {} as never, {} as never, {} as never);
+    for (const codigoOmie of ["5608", "5603"] as const) {
+      for (const sesion of ["4", "05", "06", "07"]) {
+        await assert.rejects(() => service.ejecutarDescarga({ codigoOmie, fecha: "2026-12-03", sesion }), /Solo se permiten las sesiones intradiarias 01, 02 y 03/);
+      }
+    }
+  });
+
+  void it("la descarga forzada omite procesadas por defecto y permite actualizar al desmarcar la opción", async () => {
+    const sent: boolean[] = [];
+    const prisma = { omieAutomationConfig: { upsert: async () => ({ skipProcessed: true }) } };
+    const prices = { sincronizarMercadoDiario: async (_fecha: string, options: { force?: boolean }) => {
+      sent.push(Boolean(options.force));
+      return { message: options.force ? "Actualizada" : "Ya existe descarga procesada", download: { id: "download" } };
+    } };
+    const claims = {
+      claim: async () => ({ acquired: true, row: {} }),
+      run: async (_row: unknown, action: () => Promise<unknown>) => action()
+    };
+    const service = new OmieDescargasService(prisma as never, {} as never, prices as never, {} as never, {} as never,
+      undefined, claims as never);
+    (service as any).buildExecutionResponse = async (message: string) => ({ message, download: { id: "download" } });
+    const request = { codigoOmie: "5202" as const, fecha: "2026-12-03" };
+    assert.equal((await service.ejecutarDescarga(request, { force: true })).message, "Ya existe descarga procesada");
+    assert.equal((await service.ejecutarDescarga(request, { force: true, skipProcessed: false })).message, "Actualizada");
+    assert.deepEqual(sent, [false, true]);
+  });
+
+  void it("contabiliza como omitidas las tareas ya procesadas en un trabajo forzado", async () => {
+    const prisma = { omieAutomationConfig: { upsert: async () => ({ skipProcessed: true }) } };
+    const service = new OmieDescargasService(prisma as never, {} as never, {} as never, {} as never, {} as never);
+    (service as any).ejecutarDescarga = async (request: { codigoOmie: string }) => ({
+      message: request.codigoOmie === "9230" ? "Ya existe REER oficial 9230 procesado" : "Ya existe descarga procesada",
+      download: { id: "download", estado: "PROCESADO", registros: 1 }
+    });
+    const result = await service.descargarTodoElDia({ fecha: "2026-12-03" }, { force: true });
+    assert.equal(result.totalConsultas, 17);
+    assert.equal(result.omitidas, 17);
+    assert.equal(result.totalConsultasEjecutadas, 0);
   });
 
   void it("convierte Inc1, Inc2 e Inc3 de potencia a energia sin redondeo de origen", () => {

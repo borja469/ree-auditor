@@ -34,7 +34,7 @@ function fakeDatabase() {
 test("day job returns immediately, persists each result and finishes without HTTP waiting", async () => {
   const { rows, prisma } = fakeDatabase();
   const fecha = "2026-11-30";
-  const downloads = { descargarTodoElDia: async (_request: unknown, options: any) => {
+  const downloads = { obtenerAutomatizacion: async () => ({ skipProcessed: true }), descargarTodoElDia: async (_request: unknown, options: any) => {
     const tasks = buildDailyBulkTasks(fecha);
     for (const task of tasks) {
       await options.onStartItem(task);
@@ -60,12 +60,23 @@ test("day job returns immediately, persists each result and finishes without HTT
 test("duplicate pending day request uses the existing job", async () => {
   const { rows, prisma } = fakeDatabase();
   const service = new OmieBatchJobService(prisma as never,
-    { requireProfile: () => ({ environment: "TEST" }), status: () => ({ active: "TEST" }) } as never, {} as never);
+    { requireProfile: () => ({ environment: "TEST" }), status: () => ({ active: "TEST" }) } as never,
+    { obtenerAutomatizacion: async () => ({ skipProcessed: true }) } as never);
   (service as any).tick = async () => undefined;
   const first = await service.enqueueDay("2026-11-30", true);
   const second = await service.enqueueDay("2026-11-30", true);
   assert.equal(first.id, second.id);
   assert.equal(rows.length, 1);
+});
+
+test("automation captures the saved skip preference when enqueued", async () => {
+  const { rows, prisma } = fakeDatabase();
+  const service = new OmieBatchJobService(prisma as never,
+    { requireProfile: () => ({ environment: "TEST" }), status: () => ({ active: "TEST" }) } as never,
+    { obtenerAutomatizacion: async () => ({ skipProcessed: false }) } as never);
+  (service as any).tick = async () => undefined;
+  await service.enqueueAutomation("06:00", 3, "2026-12-03-06:00");
+  assert.equal(rows[0].request.skipProcessed, false);
 });
 
 test("expired running job is interrupted and never automatically resent", async () => {

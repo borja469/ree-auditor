@@ -3,7 +3,7 @@ import { OmieDownloadEstado, OmieTipoPrecio, Prisma } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { DOMParser } from "@xmldom/xmldom";
 import type { Element as XmlElement } from "@xmldom/xmldom";
-import { normalizeOmieEnergiaSesion } from "../omie-siom2/omie-energia";
+import { OMIE_INTRADAY_ACTIVE_SESSIONS, requireActiveOmieIntradaySession } from "../omie-siom2/omie-energia";
 import { OmieExclusionDeferredError } from "../omie-siom2/omie-exclusion.service";
 import { recordOmieDownloadAttempt } from "../omie-siom2/omie-download-attempt";
 import { validateEncolumnadaExecution, type OmieKnownNotice } from "../omie-siom2/omie-encolumnada-validation";
@@ -22,7 +22,7 @@ const OMIE_PRECIO_MI_CODIGO = "5603";
 const OMIE_PRECIO_XBID_CODIGO = "4125";
 const OMIE_PRECIO_RESOLUCION = "PT15M";
 const OMIE_MD_QUARTER_HOURLY_START = "2025-10-01";
-const DIAGNOSTICO_MI_SESIONES = ["01", "02", "03", "04", "05", "06", "07"];
+const DIAGNOSTICO_MI_SESIONES = OMIE_INTRADAY_ACTIVE_SESSIONS;
 
 type SyncOptions = {
   force?: boolean;
@@ -101,7 +101,7 @@ export class OmiePreciosService {
     return this.sincronizar({
       tipoPrecio: OmieTipoPrecio.MI,
       fecha,
-      sesion: normalizeOmieEnergiaSesion(sesion),
+      sesion: requireActiveOmieIntradaySession(sesion),
       options
     });
   }
@@ -165,7 +165,7 @@ export class OmiePreciosService {
 
   async diagnosticar(fecha = formatDateOnly(new Date()), sesion = "01") {
     const fechaNormalizada = formatDateOnly(parseDateOnly(fecha));
-    const sesionNormalizada = normalizeOmieEnergiaSesion(sesion);
+    const sesionNormalizada = requireActiveOmieIntradaySession(sesion);
     const md = await this.diagnosticarConsulta(OMIE_PRECIO_MD_CODIGO, {
       FechaCasacion: fechaNormalizada
     });

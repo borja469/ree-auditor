@@ -36,6 +36,20 @@ const CONSULTA_DATOS_USUARIO_XML = [
   "</soapenv:Envelope>"
 ].join("");
 
+void describe("OMIE intraday session barrier", () => {
+  void it("rejects sessions 04 to 07 before catalog refresh or any SOAP request", async () => {
+    const service = createService();
+    let catalogCalls = 0;
+    (service as any).obtenerConsultaCatalogo = async () => { catalogCalls += 1; throw new Error("catalog called"); };
+    for (const code of ["5608", "5603"]) {
+      for (const sesion of ["04", "05", "06", "07"]) {
+        await assert.rejects(() => service.ejecutarConsultaEncolumnada(code, { Sesion: sesion }), /no está habilitada/);
+      }
+    }
+    assert.equal(catalogCalls, 0);
+  });
+});
+
 void describe("OmieSiom2ClientService.createSignedSoapRequest", () => {
   let previousEnv: Record<(typeof OMIE_ENV_KEYS)[number], string | undefined>;
 

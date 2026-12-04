@@ -13,7 +13,8 @@ import {
   OMIE_ENERGIA_STROM_UOFERTANTE,
   type OmieEnergiaUnidad,
   OMIE_ENERGIA_UMEDIDA,
-  normalizeOmieEnergiaSesion
+  normalizeOmieEnergiaSesion,
+  requireActiveOmieIntradaySession
 } from "../omie-siom2/omie-energia";
 import { OmieSiom2ClientService } from "../omie-siom2/omie-siom2-client.service";
 import type { OmieConsultaEncolumnadaFila, OmieConsultaEncolumnadaResult } from "../omie-siom2/omie-siom2.types";
@@ -103,7 +104,7 @@ export class OmieProgramasService {
     return this.sincronizar({
       tipoDocumento: OmieTipoDocumento.PHF,
       fecha,
-      sesion: normalizeOmieEnergiaSesion(sesion),
+      sesion: requireActiveOmieIntradaySession(sesion),
       uOfertante,
       options
     });

@@ -41,13 +41,15 @@ export class OmieDescargasController {
   }
 
   @Post("ejecutar")
-  async ejecutarDescarga(@Body() body: unknown, @Query("force") force?: string) {
-    return this.omieDescargasService.ejecutarDescarga(parseExecuteBody(body), { force: parseBoolean(force) });
+  async ejecutarDescarga(@Body() body: unknown, @Query("force") force?: string, @Query("skipProcessed") skipProcessed?: string) {
+    return this.omieDescargasService.ejecutarDescarga(parseExecuteBody(body), {
+      force: parseBoolean(force), skipProcessed: parseOptionalBoolean(skipProcessed)
+    });
   }
 
   @Post("ejecutar-dia")
-  async ejecutarDescargaDiaria(@Body() body: unknown, @Query("force") force?: string) {
-    return this.jobs.enqueueDay(parseDailyBulkBody(body).fecha, parseBoolean(force));
+  async ejecutarDescargaDiaria(@Body() body: unknown, @Query("force") force?: string, @Query("skipProcessed") skipProcessed?: string) {
+    return this.jobs.enqueueDay(parseDailyBulkBody(body).fecha, parseBoolean(force), parseOptionalBoolean(skipProcessed));
   }
 
   @Get("jobs/latest")
@@ -79,7 +81,7 @@ export class OmieDescargasController {
   async ejecutarAutomatizacion(@Body() body: unknown) {
     const request = parseAutomationRunBody(body);
     const config = await this.omieDescargasService.obtenerAutomatizacion();
-    return this.jobs.enqueueAutomation(request.session, request.daysBack ?? config.daysBack);
+    return this.jobs.enqueueAutomation(request.session, request.daysBack ?? config.daysBack, undefined, request.skipProcessed);
   }
 
   @Post("control/:id/reprocesar")
@@ -88,8 +90,8 @@ export class OmieDescargasController {
   }
 
   @Post("control/:id/redescargar")
-  async redescargar(@Param("id") id: string) {
-    return this.omieDescargasService.redescargar(id);
+  async redescargar(@Param("id") id: string, @Query("skipProcessed") skipProcessed?: string) {
+    return this.omieDescargasService.redescargar(id, parseOptionalBoolean(skipProcessed));
   }
 }
 
@@ -134,6 +136,7 @@ function parseAutomationBody(body: unknown): OmieAutomationConfigInput {
   const sessions = Array.isArray(body.sessions) ? body.sessions.map((item) => String(item)) : undefined;
   return {
     active: typeof body.active === "boolean" ? body.active : undefined,
+    skipProcessed: typeof body.skipProcessed === "boolean" ? body.skipProcessed : undefined,
     daysBack: body.daysBack === undefined ? undefined : parsePositiveInteger(body.daysBack, "daysBack"),
     sessions
   };
@@ -145,7 +148,8 @@ function parseAutomationRunBody(body: unknown) {
   }
   return {
     session: readString(body, "session") ?? "00:00",
-    daysBack: body.daysBack === undefined ? undefined : parsePositiveInteger(body.daysBack, "daysBack")
+    daysBack: body.daysBack === undefined ? undefined : parsePositiveInteger(body.daysBack, "daysBack"),
+    skipProcessed: typeof body.skipProcessed === "boolean" ? body.skipProcessed : undefined
   };
 }
 
@@ -251,6 +255,13 @@ function parseSesion(value: string) {
 
 function parseBoolean(value: string | undefined) {
   return value === "1" || value?.toLowerCase() === "true" || value?.toLowerCase() === "si";
+}
+
+function parseOptionalBoolean(value: string | undefined) {
+  if (value === undefined) return undefined;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  throw new BadRequestException("skipProcessed debe ser true o false.");
 }
 
 function parsePositiveInteger(value: unknown, fieldName: string) {

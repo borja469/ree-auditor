@@ -1003,7 +1003,7 @@ export type OmieBatchJob = {
   id: string;
   environment: "TEST" | "PROD";
   kind: "DAY" | "AUTOMATION";
-  request: { fecha: string; force: boolean } | { session: string; daysBack: number; dates: string[] };
+  request: { fecha: string; force: boolean; skipProcessed?: boolean } | { session: string; daysBack: number; dates: string[]; skipProcessed?: boolean };
   status: "PENDING" | "RUNNING" | "COMPLETED" | "COMPLETED_WITH_ERRORS" | "INTERRUPTED";
   total: number;
   completed: number;
@@ -1020,6 +1020,7 @@ export type OmieBatchJobListItem = Omit<OmieBatchJob, "request" | "results" | "s
 
 export type OmieAutomationConfig = {
   active: boolean;
+  skipProcessed: boolean;
   daysBack: number;
   sessions: [string, string, string];
   lastRunKey: string | null;
@@ -4305,9 +4306,9 @@ export async function getOmieDescargaDetalle(id: string): Promise<OmieDownloadDe
   return getJson(`/omie/descargas/control/${encodeURIComponent(id)}/detalle`);
 }
 
-export async function executeOmieDescarga(request: OmieDownloadExecuteRequest, force = false): Promise<OmieDownloadExecuteResponse> {
+export async function executeOmieDescarga(request: OmieDownloadExecuteRequest, force = false, skipProcessed = true): Promise<OmieDownloadExecuteResponse> {
   return sendJson(
-    `/omie/descargas/ejecutar${force ? "?force=true" : ""}`,
+    `/omie/descargas/ejecutar${force ? `?force=true&skipProcessed=${skipProcessed}` : ""}`,
     "POST",
     force ? "Redescargando consulta OMIE" : "Descargando consulta OMIE",
     REQUEST_TIMEOUT_MS * 6,
@@ -4315,9 +4316,9 @@ export async function executeOmieDescarga(request: OmieDownloadExecuteRequest, f
   );
 }
 
-export async function executeOmieDescargaDiaria(fecha: string, force = false): Promise<OmieBatchJob> {
+export async function executeOmieDescargaDiaria(fecha: string, force = false, skipProcessed = true): Promise<OmieBatchJob> {
   return sendJson(
-    `/omie/descargas/ejecutar-dia${force ? "?force=true" : ""}`,
+    `/omie/descargas/ejecutar-dia${force ? `?force=true&skipProcessed=${skipProcessed}` : ""}`,
     "POST",
     force ? "Redescargando día OMIE" : "Descargando día OMIE",
     REQUEST_TIMEOUT_MS,
@@ -4396,10 +4397,11 @@ export async function saveOmieAutomationConfig(config: Partial<OmieAutomationCon
   return sendJson(`/omie/descargas/automatizacion`, "PUT", "Guardando automatismo OMIE", REQUEST_TIMEOUT_MS, config);
 }
 
-export async function executeOmieAutomation(daysBack: number): Promise<OmieBatchJob> {
+export async function executeOmieAutomation(daysBack: number, skipProcessed = true): Promise<OmieBatchJob> {
   return sendJson(`/omie/descargas/automatizacion/ejecutar`, "POST", "Encolando automatismo OMIE", REQUEST_TIMEOUT_MS, {
     session: "00:00",
-    daysBack
+    daysBack,
+    skipProcessed
   });
 }
 
@@ -4407,8 +4409,8 @@ export async function reprocessOmieDescarga(id: string): Promise<OmieDownloadExe
   return sendJson(`/omie/descargas/control/${encodeURIComponent(id)}/reprocesar`, "POST", "Reprocesando descarga OMIE", REQUEST_TIMEOUT_MS * 6);
 }
 
-export async function redownloadOmieDescarga(id: string): Promise<OmieDownloadExecuteResponse> {
-  return sendJson(`/omie/descargas/control/${encodeURIComponent(id)}/redescargar`, "POST", "Redescargando OMIE", REQUEST_TIMEOUT_MS * 6);
+export async function redownloadOmieDescarga(id: string, skipProcessed = true): Promise<OmieDownloadExecuteResponse> {
+  return sendJson(`/omie/descargas/control/${encodeURIComponent(id)}/redescargar?skipProcessed=${skipProcessed}`, "POST", "Redescargando OMIE", REQUEST_TIMEOUT_MS * 6);
 }
 
 export async function getOmiePrecios(fecha: string): Promise<OmiePreciosResponse> {

@@ -1,11 +1,11 @@
 ﻿import { useMemo } from "react";
 import { useEffect, useRef, useState } from "react";
-import { BarChart3, Clock3, Download, Eye, FileDown, PauseCircle, RotateCw, Search, ShieldCheck, TrendingUp } from "lucide-react";
+import { BarChart3, Clock3, Download, Eye, FileDown, PauseCircle, RotateCw, Search, ShieldCheck } from "lucide-react";
 import { TechnicalDataTable } from "../../../components/technical-data-table/TechnicalDataTable";
 import type { RowQuality, TechnicalColumn } from "../../../components/technical-data-table/TechnicalDataTableTypes";
 import { normalizeOmieSesionInput } from "../../../app-shell/AppState";
 import { getOmieBatchJob, getOmieBatchJobs, getOmieMinimumStatus, type OmieBatchJob, type OmieBatchJobListItem, type OmieMinimumStatus } from "../../../api";
-import type { OmieAutomationConfig, OmieAutomationRunResponse, OmieDailyBulkDownloadResponse, OmieDownloadCodigo, OmieDownloadControlFilters, OmieDownloadControlRow, OmieDownloadDetail, OmieDownloadDocumentType, OmieDownloadEstado, OmieDownloadExecuteRequest, OmieDownloadModulo, OmieEnvironmentStatus } from "../../../api";
+import type { OmieAutomationConfig, OmieAutomationRunResponse, OmieDownloadCodigo, OmieDownloadControlFilters, OmieDownloadControlRow, OmieDownloadDetail, OmieDownloadDocumentType, OmieDownloadEstado, OmieDownloadExecuteRequest, OmieDownloadModulo, OmieEnvironmentStatus } from "../../../api";
 import { formatDateTime } from "../../ree-losses/ReeLossesHelpers";
 import { LoadStatusBadge, PanelTitle, formatFullDate, formatNumber } from "../../shared/RestoredModuleCommon";
 import { OmieRestrictionsSection } from "./OmieRestrictionsSection";
@@ -22,7 +22,6 @@ type OmieDownloadControlProps = {
   filters: OmieDownloadControlFilters;
   draft: OmieDownloadExecuteRequest;
   detail?: OmieDownloadDetail;
-  latestDailyBulkDownload?: OmieDailyBulkDownloadResponse;
   latestAutomationRun?: OmieAutomationRunResponse;
   selectedJobId?: string;
   onJobFinished: (job: OmieBatchJob) => void;
@@ -34,9 +33,7 @@ type OmieDownloadControlProps = {
   onDraftChange: (value: OmieDownloadExecuteRequest) => void;
   onApply: () => void;
   onDownload: () => void;
-  onForceDownload: () => void;
   onDownloadDay: () => void;
-  onForceDownloadDay: () => void;
   onShowDetail: (row: OmieDownloadControlRow) => void;
   onCloseDetail: () => void;
   onReprocess: (row: OmieDownloadControlRow) => void;
@@ -51,7 +48,6 @@ export function OmieDescargasControlModule({
   filters,
   draft,
   detail,
-  latestDailyBulkDownload: previousDailyBulkDownload,
   latestAutomationRun: previousAutomationRun,
   selectedJobId,
   onJobFinished,
@@ -63,9 +59,7 @@ export function OmieDescargasControlModule({
   onDraftChange,
   onApply,
   onDownload,
-  onForceDownload,
   onDownloadDay,
-  onForceDownloadDay,
   onShowDetail,
   onCloseDetail,
   onReprocess,
@@ -107,8 +101,6 @@ export function OmieDescargasControlModule({
     const timer = window.setInterval(read, 3000);
     return () => { active = false; window.clearInterval(timer); };
   }, []);
-  const latestDailyBulkDownload = job?.kind === "DAY" && job.summary
-    ? job.summary as OmieDailyBulkDownloadResponse : previousDailyBulkDownload;
   const latestAutomationRun = job?.kind === "AUTOMATION" && job.summary
     ? job.summary as OmieAutomationRunResponse : previousAutomationRun;
   useEffect(() => {
@@ -133,6 +125,7 @@ export function OmieDescargasControlModule({
   const draftUnidad = draft.uOfertante ?? "STROC01";
   const automation = automationConfig ?? {
     active: false,
+    skipProcessed: true,
     daysBack: 3,
     sessions: ["06:00", "12:00", "18:00"] as [string, string, string],
     lastRunKey: null,
@@ -193,8 +186,156 @@ export function OmieDescargasControlModule({
         </div>
       </div>
       <div className="omie-command-grid omie-download-command-grid">
+        <div className="panel omie-operational-panel">
+          <PanelTitle icon={<BarChart3 size={18} />} title="Nueva descarga" subtitle="Edición del borrador actual" />
+          <div className="omie-toolbar compact">
+            <label className="filter-field">
+              <span>Código OMIE</span>
+              <select disabled={loading} value={draft.codigoOmie} onChange={(event) => updateDraft({ codigoOmie: event.target.value as OmieDownloadCodigo })}>
+                <option value="5302">5302 - PVD</option>
+                <option value="5608">5608 - PHF</option>
+                <option value="5219">5219 - Incrementos IDA</option>
+                <option value="5202">5202 - Mercado Diario</option>
+                <option value="5603">5603 - Intradiario</option>
+                <option value="4125">4125 - XBID</option>
+                <option value="4121">4121 - Transacciones</option>
+                <option value="9230">9230 - REER oficial</option>
+              </select>
+            </label>
+            {!requiresRange && (
+              <label className="filter-field">
+                <span>Fecha</span>
+                <input disabled={loading} type="date" value={draftFecha} onChange={(event) => updateDraft({ fecha: event.target.value })} />
+              </label>
+            )}
+            {requiresRange && (
+              <>
+                <label className="filter-field">
+                  <span>Fecha desde</span>
+                  <input disabled={loading} type="date" value={draftFechaDesde} onChange={(event) => updateDraft({ fechaDesde: event.target.value })} />
+                </label>
+                <label className="filter-field">
+                  <span>Fecha hasta</span>
+                  <input disabled={loading} type="date" value={draftFechaHasta} onChange={(event) => updateDraft({ fechaHasta: event.target.value })} />
+                </label>
+              </>
+            )}
+            {requiresProgramUnit && (
+              <label className="filter-field">
+                <span>Unidad ofertante</span>
+                <select disabled={loading} value={draftUnidad} onChange={(event) => updateDraft({ uOfertante: event.target.value as "STROC01" | "STRRE01" })}>
+                  <option value="STROC01">STROC01 · Compra</option>
+                  <option value="STRRE01">STRRE01 · Venta</option>
+                </select>
+              </label>
+            )}
+            {requiresSesion && (
+              <label className="filter-field">
+                <span>Sesión</span>
+                <select disabled={loading} value={draftSesion} onChange={(event) => updateDraft({ sesion: event.target.value })}>
+                  <option value="01">01</option>
+                  <option value="02">02</option>
+                  <option value="03">03</option>
+                </select>
+              </label>
+            )}
+            {requiresOfficialReer && (
+              <>
+                <label className="filter-field">
+                  <span>Versión</span>
+                  <input disabled={loading} min={1} type="number" value={draftVersion} onChange={(event) => updateDraft({ version: Number(event.target.value) })} />
+                </label>
+                <label className="filter-field">
+                  <span>Agente</span>
+                  <input disabled={loading} value={draftAgente} onChange={(event) => updateDraft({ agente: event.target.value.toUpperCase() })} />
+                </label>
+              </>
+            )}
+          </div>
+          <div className="omie-toolbar compact" style={{ marginTop: 12 }}>
+            <button className="secondary-button" disabled={loading} onClick={onDownload} type="button">
+              <Download size={16} />
+              Descargar
+            </button>
+            <button className="secondary-button" disabled={loading} onClick={onDownloadDay} type="button">
+              <FileDown size={16} />
+              Descargar día
+            </button>
+          </div>
+          <label className="omie-skip-processed-toggle">
+            <input type="checkbox" checked={automation.skipProcessed} disabled={loading || !automationConfig}
+              onChange={(event) => updateAutomation({ skipProcessed: event.target.checked })} />
+            <span>Omitir descargas ya procesadas</span>
+          </label>
+          <small>Desmarca para volver a descargar datos procesados. El cambio se aplica ahora a las descargas manuales; guarda el automatismo para aplicarlo a sus horarios.</small>
+          {feedback && <div className={`omie-download-feedback ${feedback.tone}`} role={feedback.tone === "error" ? "alert" : "status"}>{feedback.text}</div>}
+        </div>
+      </div>
+
+      <OmieRestrictionsSection />
+
+      <div className="panel wide omie-compact-detail">
+        <PanelTitle icon={<Clock3 size={18} />} title="Automatismo OMIE" subtitle={automation.active ? "Activo" : "Pausado"} />
+        <div className="omie-toolbar compact">
+          <label className="filter-field">
+            <span>Estado</span>
+            <select disabled={loading} value={automation.active ? "yes" : "no"} onChange={(event) => updateAutomation({ active: event.target.value === "yes" })}>
+              <option value="yes">Activo</option>
+              <option value="no">Pausado</option>
+            </select>
+          </label>
+          <label className="filter-field">
+            <span>Días atrás</span>
+            <input disabled={loading} min={1} max={31} type="number" value={automation.daysBack} onChange={(event) => updateAutomation({ daysBack: Number(event.target.value) })} />
+          </label>
+          {automation.sessions.map((session, index) => (
+            <label className="filter-field" key={index}>
+              <span>Sesión {index + 1}</span>
+              <AutomationTimeSelect disabled={loading} value={session} onChange={(value) => updateAutomationSession(index, value)} />
+            </label>
+          ))}
+          <button className="secondary-button" disabled={loading || !automationConfig} onClick={() => onAutomationSave(automation)} type="button">
+            <Clock3 size={16} />
+            Guardar
+          </button>
+          <button className="secondary-button" disabled={loading || !automationConfig} onClick={onAutomationRunNow} type="button">
+            <FileDown size={16} />
+            Ejecutar ahora
+          </button>
+        </div>
+        <div className="technical-kpis">
+          <div className="technical-kpi neutral">
+            <span>Modo</span>
+            <strong>Forzado</strong>
+            <small>Respeta la opción «Omitir descargas ya procesadas»</small>
+          </div>
+          <div className="technical-kpi neutral">
+            <span>Última sesión</span>
+            <strong>{automation.lastRunKey ?? "-"}</strong>
+            <small>{automation.lastRunAt ? formatAutomationLocalDateTime(automation.lastRunAt) : "Sin ejecución"}</small>
+          </div>
+          {latestAutomationRun && (
+            <div className="technical-kpi neutral">
+              <span>Última ejecución manual</span>
+              <strong>{latestAutomationRun.procesadas.toLocaleString("es-ES")} procesadas</strong>
+              <small>{latestAutomationRun.errores.toLocaleString("es-ES")} errores · {formatDurationMs(latestAutomationRun.tiempoTotalMs)}</small>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {job && <OmieBatchJobPanel job={job} jobs={jobList} selectedId={chosenJobId ?? job.id}
+        onSelect={(id) => {
+          chosenJobIdRef.current = id;
+          setChosenJobId(id);
+          void getOmieBatchJob(id).then((next) => { if (chosenJobIdRef.current === id) { setJob(next); setJobError(undefined); } })
+            .catch((error) => setJobError(error instanceof Error ? error.message : "No se pudo consultar el trabajo OMIE."));
+        }} />}
+      {jobError && <div className="omie-download-feedback error" role="alert">{jobError}</div>}
+
+      <div className="omie-command-grid omie-download-command-grid">
         <div className="panel omie-control-panel">
-          <PanelTitle icon={<BarChart3 size={18} />} title="OMIE Descargas" subtitle="Control 5302 / 5608 / 5219 / 5202 / 5603 / 4125 / 4121 / REER" />
+          <PanelTitle icon={<BarChart3 size={18} />} title="Filtros del histórico de descargas OMIE" subtitle="Control 5302 / 5608 / 5219 / 5202 / 5603 / 4125 / 4121 / REER" />
           <div className="omie-toolbar">
             <label className="filter-field">
               <span>Fecha desde</span>
@@ -264,208 +405,7 @@ export function OmieDescargasControlModule({
             </button>
           </div>
         </div>
-        <div className="panel omie-operational-panel">
-          <PanelTitle icon={<BarChart3 size={18} />} title="Nueva descarga" subtitle="Edición del borrador actual" />
-          <div className="omie-toolbar compact">
-            <label className="filter-field">
-              <span>Código OMIE</span>
-              <select disabled={loading} value={draft.codigoOmie} onChange={(event) => updateDraft({ codigoOmie: event.target.value as OmieDownloadCodigo })}>
-                <option value="5302">5302 - PVD</option>
-                <option value="5608">5608 - PHF</option>
-                <option value="5219">5219 - Incrementos IDA</option>
-                <option value="5202">5202 - Mercado Diario</option>
-                <option value="5603">5603 - Intradiario</option>
-                <option value="4125">4125 - XBID</option>
-                <option value="4121">4121 - Transacciones</option>
-                <option value="9230">9230 - REER oficial</option>
-              </select>
-            </label>
-            {!requiresRange && (
-              <label className="filter-field">
-                <span>Fecha</span>
-                <input disabled={loading} type="date" value={draftFecha} onChange={(event) => updateDraft({ fecha: event.target.value })} />
-              </label>
-            )}
-            {requiresRange && (
-              <>
-                <label className="filter-field">
-                  <span>Fecha desde</span>
-                  <input disabled={loading} type="date" value={draftFechaDesde} onChange={(event) => updateDraft({ fechaDesde: event.target.value })} />
-                </label>
-                <label className="filter-field">
-                  <span>Fecha hasta</span>
-                  <input disabled={loading} type="date" value={draftFechaHasta} onChange={(event) => updateDraft({ fechaHasta: event.target.value })} />
-                </label>
-              </>
-            )}
-            {requiresProgramUnit && (
-              <label className="filter-field">
-                <span>Unidad ofertante</span>
-                <select disabled={loading} value={draftUnidad} onChange={(event) => updateDraft({ uOfertante: event.target.value as "STROC01" | "STRRE01" })}>
-                  <option value="STROC01">STROC01 · Compra</option>
-                  <option value="STRRE01">STRRE01 · Venta</option>
-                </select>
-              </label>
-            )}
-            {requiresSesion && (
-              <label className="filter-field">
-                <span>Sesión</span>
-                <input disabled={loading} inputMode="numeric" maxLength={2} value={draftSesion} onChange={(event) => updateDraft({ sesion: normalizeOmieSesionInput(event.target.value) })} />
-              </label>
-            )}
-            {requiresOfficialReer && (
-              <>
-                <label className="filter-field">
-                  <span>Versión</span>
-                  <input disabled={loading} min={1} type="number" value={draftVersion} onChange={(event) => updateDraft({ version: Number(event.target.value) })} />
-                </label>
-                <label className="filter-field">
-                  <span>Agente</span>
-                  <input disabled={loading} value={draftAgente} onChange={(event) => updateDraft({ agente: event.target.value.toUpperCase() })} />
-                </label>
-              </>
-            )}
-          </div>
-          <div className="omie-toolbar compact" style={{ marginTop: 12 }}>
-            <button className="secondary-button" disabled={loading} onClick={onDownload} type="button">
-              <Download size={16} />
-              Descargar
-            </button>
-            <button className="secondary-button" disabled={loading} onClick={onForceDownload} type="button">
-              <Download size={16} />
-              Descargar forzada
-            </button>
-            <button className="secondary-button" disabled={loading} onClick={onDownloadDay} type="button">
-              <FileDown size={16} />
-              Descargar día
-            </button>
-            <button className="secondary-button" disabled={loading} onClick={onForceDownloadDay} type="button">
-              <FileDown size={16} />
-              Descargar día forzada
-            </button>
-          </div>
-          {feedback && <div className={`omie-download-feedback ${feedback.tone}`} role={feedback.tone === "error" ? "alert" : "status"}>{feedback.text}</div>}
-        </div>
       </div>
-
-      <OmieRestrictionsSection />
-
-      <div className="panel wide omie-compact-detail">
-        <PanelTitle icon={<Clock3 size={18} />} title="Automatismo OMIE" subtitle={automation.active ? "Activo" : "Pausado"} />
-        <div className="omie-toolbar compact">
-          <label className="filter-field">
-            <span>Estado</span>
-            <select disabled={loading} value={automation.active ? "yes" : "no"} onChange={(event) => updateAutomation({ active: event.target.value === "yes" })}>
-              <option value="yes">Activo</option>
-              <option value="no">Pausado</option>
-            </select>
-          </label>
-          <label className="filter-field">
-            <span>Días atrás</span>
-            <input disabled={loading} min={1} max={31} type="number" value={automation.daysBack} onChange={(event) => updateAutomation({ daysBack: Number(event.target.value) })} />
-          </label>
-          {automation.sessions.map((session, index) => (
-            <label className="filter-field" key={index}>
-              <span>Sesión {index + 1}</span>
-              <AutomationTimeSelect disabled={loading} value={session} onChange={(value) => updateAutomationSession(index, value)} />
-            </label>
-          ))}
-          <button className="secondary-button" disabled={loading || !automationConfig} onClick={() => onAutomationSave(automation)} type="button">
-            <Clock3 size={16} />
-            Guardar
-          </button>
-          <button className="secondary-button" disabled={loading || !automationConfig} onClick={onAutomationRunNow} type="button">
-            <FileDown size={16} />
-            Ejecutar ahora
-          </button>
-        </div>
-        <div className="technical-kpis">
-          <div className="technical-kpi neutral">
-            <span>Modo</span>
-            <strong>Forzado</strong>
-            <small>Igual que descarga día forzada</small>
-          </div>
-          <div className="technical-kpi neutral">
-            <span>Última sesión</span>
-            <strong>{automation.lastRunKey ?? "-"}</strong>
-            <small>{automation.lastRunAt ? formatAutomationLocalDateTime(automation.lastRunAt) : "Sin ejecución"}</small>
-          </div>
-          {latestAutomationRun && (
-            <div className="technical-kpi neutral">
-              <span>Última ejecución manual</span>
-              <strong>{latestAutomationRun.procesadas.toLocaleString("es-ES")} procesadas</strong>
-              <small>{latestAutomationRun.errores.toLocaleString("es-ES")} errores · {formatDurationMs(latestAutomationRun.tiempoTotalMs)}</small>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {job && <OmieBatchJobPanel job={job} jobs={jobList} selectedId={chosenJobId ?? job.id}
-        onSelect={(id) => {
-          chosenJobIdRef.current = id;
-          setChosenJobId(id);
-          void getOmieBatchJob(id).then((next) => { if (chosenJobIdRef.current === id) { setJob(next); setJobError(undefined); } })
-            .catch((error) => setJobError(error instanceof Error ? error.message : "No se pudo consultar el trabajo OMIE."));
-        }} />}
-      {jobError && <div className="omie-download-feedback error" role="alert">{jobError}</div>}
-
-      {latestDailyBulkDownload && (
-        <div className="panel wide omie-compact-detail">
-          <PanelTitle icon={<TrendingUp size={18} />} title="Descarga diaria" subtitle={`${latestDailyBulkDownload.fecha} · ${latestDailyBulkDownload.force ? "forzada" : "normal"}`} />
-          <div className="technical-kpis">
-            <div className="technical-kpi neutral">
-              <span>Consultas</span>
-              <strong>{latestDailyBulkDownload.totalConsultasEjecutadas.toLocaleString("es-ES")}</strong>
-              <small>de {latestDailyBulkDownload.totalConsultas.toLocaleString("es-ES")}</small>
-            </div>
-            <div className="technical-kpi neutral">
-              <span>Procesadas</span>
-              <strong>{latestDailyBulkDownload.procesadas.toLocaleString("es-ES")}</strong>
-              <small>{latestDailyBulkDownload.sinDatos.toLocaleString("es-ES")} sin datos</small>
-            </div>
-            <div className="technical-kpi neutral">
-              <span>Errores</span>
-              <strong>{latestDailyBulkDownload.errores.toLocaleString("es-ES")}</strong>
-              <small>{formatDurationMs(latestDailyBulkDownload.tiempoTotalMs)}</small>
-            </div>
-            <div className="technical-kpi neutral">
-              <span>Exclusión 8100</span>
-              <strong>{latestDailyBulkDownload.bloqueadas.toLocaleString("es-ES")}</strong>
-              <small>{latestDailyBulkDownload.aplazadas.toLocaleString("es-ES")} aplazadas automáticamente</small>
-            </div>
-          </div>
-          <div className="omie-download-results-wrap">
-            <table className="omie-download-results-table">
-              <thead>
-                <tr>
-                  <th>Código</th>
-                  <th>Módulo</th>
-                  <th>Consulta</th>
-                  <th>Unidad</th>
-                  <th>Estado</th>
-                  <th>Registros</th>
-                  <th>Mensaje</th>
-                  <th>Download</th>
-                </tr>
-              </thead>
-              <tbody>
-                {latestDailyBulkDownload.resultados.map((item) => (
-                  <tr key={`${item.codigoOmie}-${item.consulta}-${item.sesion ?? ""}-${item.uOfertante ?? ""}`}>
-                    <td>{item.codigoOmie}</td>
-                    <td>{item.modulo}</td>
-                    <td>{item.consulta}</td>
-                    <td>{item.uOfertante ?? "-"}</td>
-                    <td><span className={`omie-result-status ${item.estado.toLowerCase()}`}>{formatDownloadResultStatus(item.estado)}</span></td>
-                    <td>{item.estado === "BLOQUEADA" || item.estado === "APLAZADA" ? "—" : formatNumber(item.registros)}</td>
-                    <td>{item.mensaje}</td>
-                    <td>{item.downloadId ?? "-"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
 
       <TechnicalDataTable
         columns={historyColumns}
@@ -543,11 +483,6 @@ function formatAutomationLocalDateTime(value: string) {
 
 function formatMadridDateTime(value: string) {
   return `${new Intl.DateTimeFormat("es-ES", { timeZone: "Europe/Madrid", dateStyle: "short", timeStyle: "medium" }).format(new Date(value))} (Europe/Madrid)`;
-}
-
-function formatDownloadResultStatus(status: OmieDailyBulkDownloadResponse["resultados"][number]["estado"]) {
-  return ({ PROCESADO: "Procesado", SIN_DATOS: "Sin datos", ERROR: "Error", OMITIDO: "Omitido",
-    BLOQUEADA: "Bloqueada por 8100", APLAZADA: "Aplazada por 8100" } as const)[status];
 }
 
 function OmieDownloadDetailDialog({
@@ -842,7 +777,7 @@ export function normalizeOmieDownloadRequest(draft: any) {
   const sesion = typeof draft.sesion === "string" && draft.sesion.trim() ? normalizeOmieSesionInput(draft.sesion) : undefined;
 
   if (codigoOmie === "5608" || codigoOmie === "5603") {
-    if (!fecha || !sesion) {
+    if (!fecha || !sesion || !["01", "02", "03"].includes(sesion)) {
       return null;
     }
     return { codigoOmie: codigoOmie as OmieDownloadCodigo, fecha, sesion, uOfertante: codigoOmie === "5608" ? draft.uOfertante ?? "STROC01" : undefined } satisfies OmieDownloadExecuteRequest;

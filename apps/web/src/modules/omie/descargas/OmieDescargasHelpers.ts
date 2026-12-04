@@ -30,7 +30,7 @@ export type OmieDailyCoverage = {
   items: OmieDailyCoverageItem[];
 };
 
-const OMIE_DAILY_SESSIONS = ["01", "02", "03", "04", "05", "06", "07"];
+const OMIE_DAILY_SESSIONS = ["01", "02", "03"];
 
 export function buildOmieDailyExpectedDownloads(): OmieExpectedDailyDownload[] {
   return [

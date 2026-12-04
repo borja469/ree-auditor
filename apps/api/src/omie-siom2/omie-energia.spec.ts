@@ -5,7 +5,8 @@ import {
   buildOmieEnergiaPhfResponse,
   buildOmieEnergiaPvdResponse,
   normalizeOmieEnergiaSesion,
-  parseOmieEnergiaSesionList
+  parseOmieEnergiaSesionList,
+  requireActiveOmieIntradaySession
 } from "./omie-energia";
 import type { OmieConsultaEncolumnadaResult } from "./omie-siom2.types";
 
@@ -14,6 +15,11 @@ void describe("omie energia", () => {
     assert.equal(normalizeOmieEnergiaSesion("1"), "01");
     assert.equal(normalizeOmieEnergiaSesion("06"), "06");
     assert.deepEqual(parseOmieEnergiaSesionList("3, 1;02 2"), ["01", "02", "03"]);
+    assert.deepEqual(parseOmieEnergiaSesionList("1,2,3,4,5,6,7"), ["01", "02", "03"]);
+    assert.equal(requireActiveOmieIntradaySession("3"), "03");
+    for (const sesion of ["04", "5", "06", "07"]) {
+      assert.throws(() => requireActiveOmieIntradaySession(sesion), /no está habilitada/);
+    }
   });
 
   void it("maps OMIE rows to quarter-hour energy periods", () => {

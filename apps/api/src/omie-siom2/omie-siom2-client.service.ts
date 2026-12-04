@@ -54,7 +54,7 @@ import {
   OMIE_ENERGIA_PVD_CODIGO,
   OMIE_ENERGIA_STROM_UOFERTANTE,
   OMIE_ENERGIA_UMEDIDA,
-  normalizeOmieEnergiaSesion,
+  requireActiveOmieIntradaySession,
   parseOmieEnergiaSesionList
 } from "./omie-energia";
 import type { OmieEnergiaEvolucionResponse, OmieEnergiaPhfResponse, OmieEnergiaPvdResponse } from "./omie-energia";
@@ -268,6 +268,9 @@ export class OmieSiom2ClientService {
   }
 
   async ejecutarConsultaEncolumnada(codigoConsulta: string, parametros: Record<string, string>): Promise<OmieConsultaEncolumnadaResult> {
+    if (codigoConsulta === "5608" || codigoConsulta === "5603") {
+      requireActiveOmieIntradaySession(parametros.Sesion ?? "");
+    }
     const consulta = await this.obtenerConsultaCatalogo(codigoConsulta);
     const startedAt = new Date();
     const response = await this.invokeRaw(
@@ -329,7 +332,7 @@ export class OmieSiom2ClientService {
   }
 
   async obtenerEnergiaPhf(fecha: string, sesion: string): Promise<OmieEnergiaPhfResponse> {
-    const normalizedSesion = normalizeOmieEnergiaSesion(sesion);
+    const normalizedSesion = requireActiveOmieIntradaySession(sesion);
     const result = await this.ejecutarConsultaEncolumnada(OMIE_ENERGIA_PHF_CODIGO, {
       UOfertante: OMIE_ENERGIA_STROM_UOFERTANTE,
       Fecha: fecha,

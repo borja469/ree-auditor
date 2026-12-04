@@ -9,7 +9,7 @@ import {
   OMIE_REER_OFFICIAL_DEFAULT_VERSION,
   OmieReerService
 } from "../omie-reer/omie-reer.service";
-import { OMIE_ENERGIA_UMEDIDA, OMIE_ENERGIA_UNIDADES, normalizeOmieEnergiaSesion, normalizeOmieEnergiaUnidad, type OmieEnergiaUnidad } from "../omie-siom2/omie-energia";
+import { OMIE_ENERGIA_UMEDIDA, OMIE_ENERGIA_UNIDADES, OMIE_INTRADAY_ACTIVE_SESSIONS, normalizeOmieEnergiaSesion, normalizeOmieEnergiaUnidad, requireActiveOmieIntradaySession, type OmieEnergiaUnidad } from "../omie-siom2/omie-energia";
 import { OmieTransaccionesService } from "../omie-transacciones/omie-transacciones.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { withOmieOperation } from "../omie-siom2/omie-operation-context";
@@ -112,6 +112,7 @@ export type OmieDownloadDailyBulkResponse = {
 
 export type OmieAutomationConfigDto = {
   active: boolean;
+  skipProcessed: boolean;
   daysBack: number;
   sessions: [string, string, string];
   lastRunKey: string | null;
@@ -140,12 +141,14 @@ export type OmieAutomationRunResponse = {
 
 export type OmieAutomationConfigInput = {
   active?: boolean;
+  skipProcessed?: boolean;
   daysBack?: number;
   sessions?: string[];
 };
 
 type SyncOptions = {
   force?: boolean;
+  skipProcessed?: boolean;
   deferExcluded?: boolean;
   onItem?: (item: OmieDownloadDailyBulkItem, completed: number) => Promise<void>;
   onStartItem?: (task: ReturnType<typeof buildDailyBulkTasks>[number]) => Promise<void>;
@@ -270,8 +273,14 @@ export class OmieDescargasService {
   }
 
   async ejecutarDescarga(request: OmieDownloadExecuteRequest, options: SyncOptions = {}) {
+    if (request.codigoOmie === "5608" || request.codigoOmie === "5603") {
+      try { requireActiveOmieIntradaySession(request.sesion ?? ""); }
+      catch { throw new BadRequestException("Solo se permiten las sesiones intradiarias 01, 02 y 03."); }
+    }
     return withOmieOperation(async (operationId) => {
       this.operationLogger.log(`OMIE operation=${operationId} action=ejecutarDescarga code=${request.codigoOmie} force=${Boolean(options.force)}.`);
+      const skipProcessed = options.force && (options.skipProcessed ?? (await this.getOrCreateAutomationConfig()).skipProcessed ?? true);
+      const syncOptions = skipProcessed ? { ...options, force: false } : options;
       if (!this.claims) throw new Error("Reclamación compartida OMIE no disponible.");
       const claim = await this.claims.claim(request, operationId, Boolean(options.force));
       if (!claim.acquired) throw new ConflictException({
@@ -281,7 +290,7 @@ export class OmieDescargasService {
         operationId: claim.row.operationId, status: claim.row.status,
         downloadId: claim.row.downloadId, leaseUntil: claim.row.leaseUntil.toISOString()
       });
-      return this.claims.run(claim.row, () => this.ejecutarDescargaCore(request, options),
+      return this.claims.run(claim.row, () => this.ejecutarDescargaCore(request, syncOptions),
         (result) => claimDownloadIdForResult(request.codigoOmie, result.download.id));
     });
   }
@@ -339,6 +348,7 @@ export class OmieDescargasService {
   private async descargarTodoElDiaCore(request: OmieDownloadDailyBulkRequest, options: SyncOptions = {}): Promise<OmieDownloadDailyBulkResponse> {
     const fecha = requireFecha(request.fecha);
     const startedAt = Date.now();
+    const skipProcessed = options.force ? options.skipProcessed ?? (await this.getOrCreateAutomationConfig()).skipProcessed ?? true : true;
     const tasks = buildDailyBulkTasks(fecha);
     const resultados: OmieDownloadDailyBulkItem[] = [];
 
@@ -346,8 +356,8 @@ export class OmieDescargasService {
       await options.onStartItem?.(task);
       const previousCount = resultados.length;
       try {
-        const response = await this.ejecutarDescarga(task.request, options);
-        const skipped = response.message === "Ya existe descarga procesada" && !options.force;
+        const response = await this.ejecutarDescarga(task.request, { ...options, skipProcessed });
+        const skipped = response.message === "Ya existe descarga procesada" || response.message === "Ya existe REER oficial 9230 procesado";
         resultados.push({
           codigoOmie: task.codigoOmie,
           modulo: task.modulo,
@@ -426,6 +436,7 @@ export class OmieDescargasService {
     const sessions = normalizeAutomationSessions(input.sessions);
     const data: {
       active?: boolean;
+      skipProcessed?: boolean;
       daysBack?: number;
       session1?: string;
       session2?: string;
@@ -435,6 +446,7 @@ export class OmieDescargasService {
     if (typeof input.active === "boolean") {
       data.active = input.active;
     }
+    if (typeof input.skipProcessed === "boolean") data.skipProcessed = input.skipProcessed;
     if (input.daysBack !== undefined) {
       data.daysBack = normalizeDaysBack(input.daysBack);
     }
@@ -449,6 +461,7 @@ export class OmieDescargasService {
       create: {
         id: 1,
         active: data.active ?? false,
+        skipProcessed: data.skipProcessed ?? true,
         daysBack: data.daysBack ?? 3,
         session1: data.session1 ?? "06:00",
         session2: data.session2 ?? "12:00",
@@ -464,7 +477,8 @@ export class OmieDescargasService {
     daysBack?: number,
     onItem?: (item: OmieDownloadDailyBulkItem, fecha: string, completed: number) => Promise<void>,
     scheduledDates?: string[],
-    onStartItem?: (task: ReturnType<typeof buildDailyBulkTasks>[number], fecha: string) => Promise<void>
+    onStartItem?: (task: ReturnType<typeof buildDailyBulkTasks>[number], fecha: string) => Promise<void>,
+    skipProcessed?: boolean
   ): Promise<OmieAutomationRunResponse> {
     const normalizedSession = normalizeAutomationTime(session);
     const config = await this.getOrCreateAutomationConfig();
@@ -477,6 +491,7 @@ export class OmieDescargasService {
     for (const fecha of dates) {
       resultados.push(await this.descargarTodoElDia({ fecha }, {
         force: true,
+        skipProcessed: skipProcessed ?? config.skipProcessed ?? true,
         deferExcluded: config.active,
         onStartItem: (task) => onStartItem?.(task, fecha) ?? Promise.resolve(),
         onItem: async (item) => { completed += 1; await onItem?.(item, fecha, completed); }
@@ -518,6 +533,7 @@ export class OmieDescargasService {
       create: {
         id: 1,
         active: false,
+        skipProcessed: true,
         daysBack: 3,
         session1: "06:00",
         session2: "12:00",
@@ -532,9 +548,9 @@ export class OmieDescargasService {
     return this.ejecutarDescarga(buildRequestFromRow(row), { force: false });
   }
 
-  async redescargar(id: string) {
+  async redescargar(id: string, skipProcessed?: boolean) {
     const row = await this.obtenerDetalle(id);
-    return this.ejecutarDescarga(buildRequestFromRow(row), { force: true });
+    return this.ejecutarDescarga(buildRequestFromRow(row), { force: true, skipProcessed });
   }
 
   private shouldQuery(modulo: OmieControlModulo, filters: OmieDownloadControlFilters) {
@@ -570,6 +586,7 @@ export function claimDownloadIdForResult(code: string, id: string): string | und
 
 function serializeAutomationConfig(config: {
   active: boolean;
+  skipProcessed: boolean;
   daysBack: number;
   session1: string | null;
   session2: string | null;
@@ -579,6 +596,7 @@ function serializeAutomationConfig(config: {
 }): OmieAutomationConfigDto {
   return {
     active: config.active,
+    skipProcessed: config.skipProcessed,
     daysBack: config.daysBack,
     sessions: [
       normalizeAutomationTime(config.session1 ?? "06:00"),
@@ -682,7 +700,7 @@ export function buildDailyBulkTasks(fecha: string): Array<{
   uOfertante: OmieEnergiaUnidad | null;
   request: OmieDownloadExecuteRequest;
 }> {
-  const sessions = ["01", "02", "03", "04", "05", "06", "07"];
+  const sessions = OMIE_INTRADAY_ACTIVE_SESSIONS;
   return [
     ...OMIE_ENERGIA_UNIDADES.flatMap((uOfertante) => [
       {
