@@ -129,14 +129,17 @@ export function OmieDescargasControlModule({
   const draftVersion = draft.version ?? 1;
   const draftAgente = draft.agente ?? "STROM";
   const draftUnidad = draft.uOfertante ?? "STROC01";
-  const automation = automationConfig ?? {
+  const automation = {
     active: false,
     skipProcessed: true,
-    alwaysDownloadCodes: ["4121", "4125"] as OmieDownloadCodigo[],
     daysBack: 3,
     sessions: ["06:00", "12:00", "18:00"] as [string, string, string],
     lastRunKey: null,
-    lastRunAt: null
+    lastRunAt: null,
+    ...automationConfig,
+    alwaysDownloadCodes: Array.isArray(automationConfig?.alwaysDownloadCodes)
+      ? automationConfig.alwaysDownloadCodes
+      : ["4121", "4125"] as OmieDownloadCodigo[]
   };
   const selectedStatus = minimumStatus?.code === selectedMode ? minimumStatus : undefined;
   const exclusion = selectedStatus?.exclusion;
