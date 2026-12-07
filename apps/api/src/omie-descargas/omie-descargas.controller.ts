@@ -41,15 +41,19 @@ export class OmieDescargasController {
   }
 
   @Post("ejecutar")
-  async ejecutarDescarga(@Body() body: unknown, @Query("force") force?: string, @Query("skipProcessed") skipProcessed?: string) {
+  async ejecutarDescarga(@Body() body: unknown, @Query("force") force?: string, @Query("skipProcessed") skipProcessed?: string,
+    @Query("alwaysDownloadCodes") alwaysDownloadCodes?: string) {
     return this.omieDescargasService.ejecutarDescarga(parseExecuteBody(body), {
-      force: parseBoolean(force), skipProcessed: parseOptionalBoolean(skipProcessed)
+      force: parseBoolean(force), skipProcessed: parseOptionalBoolean(skipProcessed),
+      alwaysDownloadCodes: parseAlwaysDownloadCodes(alwaysDownloadCodes)
     });
   }
 
   @Post("ejecutar-dia")
-  async ejecutarDescargaDiaria(@Body() body: unknown, @Query("force") force?: string, @Query("skipProcessed") skipProcessed?: string) {
-    return this.jobs.enqueueDay(parseDailyBulkBody(body).fecha, parseBoolean(force), parseOptionalBoolean(skipProcessed));
+  async ejecutarDescargaDiaria(@Body() body: unknown, @Query("force") force?: string, @Query("skipProcessed") skipProcessed?: string,
+    @Query("alwaysDownloadCodes") alwaysDownloadCodes?: string) {
+    return this.jobs.enqueueDay(parseDailyBulkBody(body).fecha, parseBoolean(force), parseOptionalBoolean(skipProcessed),
+      parseAlwaysDownloadCodes(alwaysDownloadCodes));
   }
 
   @Get("jobs/latest")
@@ -81,7 +85,8 @@ export class OmieDescargasController {
   async ejecutarAutomatizacion(@Body() body: unknown) {
     const request = parseAutomationRunBody(body);
     const config = await this.omieDescargasService.obtenerAutomatizacion();
-    return this.jobs.enqueueAutomation(request.session, request.daysBack ?? config.daysBack, undefined, request.skipProcessed);
+    return this.jobs.enqueueAutomation(request.session, request.daysBack ?? config.daysBack, undefined,
+      request.skipProcessed, request.alwaysDownloadCodes);
   }
 
   @Post("control/:id/reprocesar")
@@ -90,8 +95,10 @@ export class OmieDescargasController {
   }
 
   @Post("control/:id/redescargar")
-  async redescargar(@Param("id") id: string, @Query("skipProcessed") skipProcessed?: string) {
-    return this.omieDescargasService.redescargar(id, parseOptionalBoolean(skipProcessed));
+  async redescargar(@Param("id") id: string, @Query("skipProcessed") skipProcessed?: string,
+    @Query("alwaysDownloadCodes") alwaysDownloadCodes?: string) {
+    return this.omieDescargasService.redescargar(id, parseOptionalBoolean(skipProcessed),
+      parseAlwaysDownloadCodes(alwaysDownloadCodes));
   }
 }
 
@@ -137,6 +144,7 @@ function parseAutomationBody(body: unknown): OmieAutomationConfigInput {
   return {
     active: typeof body.active === "boolean" ? body.active : undefined,
     skipProcessed: typeof body.skipProcessed === "boolean" ? body.skipProcessed : undefined,
+    alwaysDownloadCodes: parseAlwaysDownloadCodes(body.alwaysDownloadCodes),
     daysBack: body.daysBack === undefined ? undefined : parsePositiveInteger(body.daysBack, "daysBack"),
     sessions
   };
@@ -149,7 +157,8 @@ function parseAutomationRunBody(body: unknown) {
   return {
     session: readString(body, "session") ?? "00:00",
     daysBack: body.daysBack === undefined ? undefined : parsePositiveInteger(body.daysBack, "daysBack"),
-    skipProcessed: typeof body.skipProcessed === "boolean" ? body.skipProcessed : undefined
+    skipProcessed: typeof body.skipProcessed === "boolean" ? body.skipProcessed : undefined,
+    alwaysDownloadCodes: parseAlwaysDownloadCodes(body.alwaysDownloadCodes)
   };
 }
 
@@ -262,6 +271,15 @@ function parseOptionalBoolean(value: string | undefined) {
   if (value === "true") return true;
   if (value === "false") return false;
   throw new BadRequestException("skipProcessed debe ser true o false.");
+}
+
+function parseAlwaysDownloadCodes(value: unknown): OmieControlCodigo[] | undefined {
+  if (value === undefined) return undefined;
+  const codes = typeof value === "string" ? (value ? value.split(",") : []) : value;
+  if (!Array.isArray(codes) || !codes.every((code) => typeof code === "string")) {
+    throw new BadRequestException("alwaysDownloadCodes debe ser una lista de códigos OMIE.");
+  }
+  return [...new Set(codes.map((code: string) => parseRequiredCodigo(code)))];
 }
 
 function parsePositiveInteger(value: unknown, fieldName: string) {

@@ -54,6 +54,26 @@ void describe("omie descargas automatizacion", () => {
     assert.deepEqual(sent, [false, true]);
   });
 
+  void it("descarga siempre las consultas exceptuadas aunque se omitan las procesadas", async () => {
+    const sent: boolean[] = [];
+    const prisma = { omieAutomationConfig: { upsert: async () => ({ skipProcessed: true, alwaysDownloadCodes: ["4121", "4125"] }) } };
+    const prices = { sincronizarXbid: async (_fecha: string, options: { force?: boolean }) => {
+      sent.push(Boolean(options.force));
+      return { message: "Actualizada", download: { id: "download" } };
+    } };
+    const claims = {
+      claim: async () => ({ acquired: true, row: {} }),
+      run: async (_row: unknown, action: () => Promise<unknown>) => action()
+    };
+    const service = new OmieDescargasService(prisma as never, {} as never, prices as never, {} as never, {} as never,
+      undefined, claims as never);
+    (service as any).buildExecutionResponse = async (message: string) => ({ message, download: { id: "download" } });
+    await service.ejecutarDescarga({ codigoOmie: "4125", fecha: "2026-12-03" }, { force: true, skipProcessed: true });
+    await service.ejecutarDescarga({ codigoOmie: "4125", fecha: "2026-12-03" },
+      { force: true, skipProcessed: true, alwaysDownloadCodes: [] });
+    assert.deepEqual(sent, [true, false]);
+  });
+
   void it("contabiliza como omitidas las tareas ya procesadas en un trabajo forzado", async () => {
     const prisma = { omieAutomationConfig: { upsert: async () => ({ skipProcessed: true }) } };
     const service = new OmieDescargasService(prisma as never, {} as never, {} as never, {} as never, {} as never);

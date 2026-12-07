@@ -79,6 +79,18 @@ test("automation captures the saved skip preference when enqueued", async () => 
   assert.equal(rows[0].request.skipProcessed, false);
 });
 
+test("queued downloads capture the always-download list", async () => {
+  const { rows, prisma } = fakeDatabase();
+  const service = new OmieBatchJobService(prisma as never,
+    { requireProfile: () => ({ environment: "TEST" }), status: () => ({ active: "TEST" }) } as never,
+    { obtenerAutomatizacion: async () => ({ skipProcessed: true, alwaysDownloadCodes: ["4121", "4125"] }) } as never);
+  (service as any).tick = async () => undefined;
+  await service.enqueueDay("2026-11-30", true);
+  assert.deepEqual(rows[0].request.alwaysDownloadCodes, ["4121", "4125"]);
+  await service.enqueueAutomation("06:00", 3, "2026-12-03-06:00");
+  assert.deepEqual(rows[1].request.alwaysDownloadCodes, ["4121", "4125"]);
+});
+
 test("expired running job is interrupted and never automatically resent", async () => {
   const { rows, prisma } = fakeDatabase();
   rows.push({ id: "old", environment: "TEST", status: "RUNNING", leaseUntil: new Date(0),

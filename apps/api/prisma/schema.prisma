@@ -1461,6 +1461,7 @@ model OmieAutomationConfig {
   id         Int      @id @default(1)
   active     Boolean  @default(false)
   skipProcessed Boolean @default(true) @map("skip_processed")
+  alwaysDownloadCodes String[] @default(["4121", "4125"]) @map("always_download_codes")
   daysBack   Int      @default(3) @map("days_back")
   session1   String?  @db.VarChar(5)
   session2   String?  @db.VarChar(5)

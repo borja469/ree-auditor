@@ -12278,3 +12278,27 @@ select:disabled {
   flex: none;
   accent-color: var(--color-primary, #276cba);
 }
+.omie-download-policy {
+  display: grid;
+  grid-template-columns: minmax(210px, 0.7fr) minmax(280px, 1.3fr);
+  gap: 12px;
+  align-items: start;
+  margin: 12px 0 6px;
+}
+.omie-download-policy .omie-skip-processed-toggle { margin: 8px 0; }
+.omie-always-download {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid #d9e7ec;
+  border-radius: 8px;
+  background: #f8fbfc;
+}
+.omie-always-download > strong { font-size: .82rem; color: #17394b; }
+.omie-always-download-codes { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.omie-always-download-codes .secondary-button { padding: 4px 8px; min-height: 28px; font-size: .75rem; }
+.omie-always-download-codes > span { font-size: .78rem; color: #60798a; }
+.omie-always-download .filter-field { max-width: 260px; }
+@media (max-width: 720px) {
+  .omie-download-policy { grid-template-columns: minmax(0, 1fr); }
+}

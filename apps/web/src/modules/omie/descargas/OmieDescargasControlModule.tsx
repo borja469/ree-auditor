@@ -13,6 +13,12 @@ import { OmieBatchJobPanel } from "./OmieBatchJobPanel";
 
 const AUTOMATION_HOUR_OPTIONS = Array.from({ length: 24 }, (_, index) => String(index).padStart(2, "0"));
 const AUTOMATION_MINUTE_OPTIONS = ["00", "15", "30", "45"];
+const ALWAYS_DOWNLOAD_OPTIONS: Array<{ code: OmieDownloadCodigo; label: string }> = [
+  { code: "5302", label: "5302 · PVD" }, { code: "5608", label: "5608 · PHF" },
+  { code: "5219", label: "5219 · Incrementos IDA" }, { code: "5202", label: "5202 · Mercado Diario" },
+  { code: "5603", label: "5603 · Intradiario" }, { code: "4125", label: "4125 · XBID" },
+  { code: "4121", label: "4121 · Transacciones" }, { code: "9230", label: "9230 · REER oficial" }
+];
 
 type OmieDownloadControlProps = {
   descargas: OmieDownloadControlRow[];
@@ -126,6 +132,7 @@ export function OmieDescargasControlModule({
   const automation = automationConfig ?? {
     active: false,
     skipProcessed: true,
+    alwaysDownloadCodes: ["4121", "4125"] as OmieDownloadCodigo[],
     daysBack: 3,
     sessions: ["06:00", "12:00", "18:00"] as [string, string, string],
     lastRunKey: null,
@@ -262,12 +269,41 @@ export function OmieDescargasControlModule({
               Descargar día
             </button>
           </div>
-          <label className="omie-skip-processed-toggle">
-            <input type="checkbox" checked={automation.skipProcessed} disabled={loading || !automationConfig}
-              onChange={(event) => updateAutomation({ skipProcessed: event.target.checked })} />
-            <span>Omitir descargas ya procesadas</span>
-          </label>
-          <small>Desmarca para volver a descargar datos procesados. El cambio se aplica ahora a las descargas manuales; guarda el automatismo para aplicarlo a sus horarios.</small>
+          <div className="omie-download-policy">
+            <label className="omie-skip-processed-toggle">
+              <input type="checkbox" checked={automation.skipProcessed} disabled={loading || !automationConfig}
+                onChange={(event) => updateAutomation({ skipProcessed: event.target.checked })} />
+              <span>Omitir descargas ya procesadas</span>
+            </label>
+            <div className="omie-always-download">
+              <strong>Descargar siempre aunque esté procesada</strong>
+              <div className="omie-always-download-codes">
+                {automation.alwaysDownloadCodes.map((code) => (
+                  <button className="secondary-button" disabled={loading || !automationConfig} key={code} type="button"
+                    title={`Quitar ${code} de la lista`} onClick={() => updateAutomation({ alwaysDownloadCodes: automation.alwaysDownloadCodes.filter((item) => item !== code) })}>
+                    {code} ×
+                  </button>
+                ))}
+                {automation.alwaysDownloadCodes.length === 0 && <span>Ninguna consulta</span>}
+              </div>
+              <label className="filter-field">
+                <span>Añadir consulta</span>
+                <select disabled={loading || !automationConfig || automation.alwaysDownloadCodes.length === ALWAYS_DOWNLOAD_OPTIONS.length}
+                  value="" onChange={(event) => {
+                    const code = event.target.value as OmieDownloadCodigo;
+                    if (code && !automation.alwaysDownloadCodes.includes(code)) {
+                      updateAutomation({ alwaysDownloadCodes: [...automation.alwaysDownloadCodes, code] });
+                    }
+                  }}>
+                  <option value="">Selecciona un código</option>
+                  {ALWAYS_DOWNLOAD_OPTIONS.filter(({ code }) => !automation.alwaysDownloadCodes.includes(code)).map(({ code, label }) => (
+                    <option key={code} value={code}>{label}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+          <small>Con la casilla marcada, solo las consultas de la lista se repiten si ya están procesadas. Las descargas manuales usan esta selección ahora; guarda el automatismo para sus horarios.</small>
           {feedback && <div className={`omie-download-feedback ${feedback.tone}`} role={feedback.tone === "error" ? "alert" : "status"}>{feedback.text}</div>}
         </div>
       </div>

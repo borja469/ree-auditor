@@ -835,7 +835,8 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
 
     try {
       const daysBack = omieAutomationConfig?.daysBack ?? 3;
-      const job = await executeOmieAutomation(daysBack, omieAutomationConfig?.skipProcessed ?? true);
+      const job = await executeOmieAutomation(daysBack, omieAutomationConfig?.skipProcessed ?? true,
+        omieAutomationConfig?.alwaysDownloadCodes ?? ["4121", "4125"]);
       setSelectedOmieBatchJobId(job.id);
       setMessage({
         tone: "info",
@@ -888,7 +889,8 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
         return;
       }
 
-      const response = await executeOmieDescarga(request, true, omieAutomationConfig?.skipProcessed ?? true);
+      const response = await executeOmieDescarga(request, true, omieAutomationConfig?.skipProcessed ?? true,
+        omieAutomationConfig?.alwaysDownloadCodes ?? ["4121", "4125"]);
       setSelectedOmieDownloadDetail(response.download);
       await refreshAfterOmieDownload(response.download);
       const feedback: Message = {
@@ -922,7 +924,8 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
         return;
       }
 
-      const job = await executeOmieDescargaDiaria(fecha, true, omieAutomationConfig?.skipProcessed ?? true);
+      const job = await executeOmieDescargaDiaria(fecha, true, omieAutomationConfig?.skipProcessed ?? true,
+        omieAutomationConfig?.alwaysDownloadCodes ?? ["4121", "4125"]);
       setSelectedOmieBatchJobId(job.id);
       setOmieDownloadFilters((current) => ({
         ...current,
@@ -962,7 +965,8 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
     }
 
     try {
-      const response = force ? await redownloadOmieDescarga(row.id, omieAutomationConfig?.skipProcessed ?? true) : await reprocessOmieDescarga(row.id);
+      const response = force ? await redownloadOmieDescarga(row.id, omieAutomationConfig?.skipProcessed ?? true,
+        omieAutomationConfig?.alwaysDownloadCodes ?? ["4121", "4125"]) : await reprocessOmieDescarga(row.id);
       setSelectedOmieDownloadDetail(response.download);
       await refreshAfterOmieDownload(response.download);
       setMessage({
