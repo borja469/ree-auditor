@@ -813,15 +813,19 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
   async function saveOmieAutomation(nextConfig: OmieAutomationConfig) {
     const stopLoading = beginDataRefresh();
     if (!stopLoading) {
+      setOmieDownloadFeedback({ tone: "info", text: "Hay otra operación en curso. Inténtalo al terminar." });
       return;
     }
 
     try {
       const saved = await saveOmieAutomationConfig(nextConfig);
       setOmieAutomationConfig(saved);
+      setOmieDownloadFeedback({ tone: "success", text: "Configuración de descargas OMIE guardada." });
       setMessage({ tone: "success", text: "Automatismo OMIE guardado." });
     } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : "Error guardando automatismo OMIE." });
+      const text = error instanceof Error ? error.message : "Error guardando automatismo OMIE.";
+      setOmieDownloadFeedback({ tone: "error", text });
+      setMessage({ tone: "error", text });
     } finally {
       stopLoading();
     }
@@ -2703,7 +2707,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
               selectedJobId={selectedOmieBatchJobId}
               onJobFinished={onOmieBatchFinished}
               loading={loading}
-              onAutomationChange={setOmieAutomationConfig}
+              onAutomationChange={(value) => { setOmieAutomationConfig(value); setOmieDownloadFeedback(undefined); }}
               onAutomationSave={saveOmieAutomation}
               onAutomationRunNow={runOmieAutomationNow}
               onFiltersChange={setOmieDownloadFilters}

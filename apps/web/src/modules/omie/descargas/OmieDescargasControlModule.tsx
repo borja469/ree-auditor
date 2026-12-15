@@ -307,6 +307,12 @@ export function OmieDescargasControlModule({
             </div>
           </div>
           <small>Con la casilla marcada, solo las consultas de la lista se repiten si ya están procesadas. Las descargas manuales usan esta selección ahora; guarda el automatismo para sus horarios.</small>
+          <div className="omie-toolbar compact" style={{ marginTop: 12 }}>
+            <button className="secondary-button" disabled={loading || !automationConfig} onClick={() => onAutomationSave(automation)} type="button">
+              <Clock3 size={16} />
+              Guardar configuración de descargas
+            </button>
+          </div>
           {feedback && <div className={`omie-download-feedback ${feedback.tone}`} role={feedback.tone === "error" ? "alert" : "status"}>{feedback.text}</div>}
         </div>
       </div>
