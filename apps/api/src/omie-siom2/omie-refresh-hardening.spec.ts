@@ -151,7 +151,7 @@ test("manual 5202 dispatches prices MD while 5302 dispatches programs PVD", asyn
   } };
   const claims = { claim: async (_request: unknown, operationId: string) => ({ acquired: true, row: { operationId } }),
     run: async (_row: unknown, work: () => Promise<unknown>) => work() };
-  const service = new OmieDescargasService({} as never, programs as never, prices as never, {} as never, {} as never,
+  const service = new OmieDescargasService({ omieAutomationConfig: { findUnique: async () => null } } as never, programs as never, prices as never, {} as never, {} as never,
     undefined, claims as never);
   (service as any).obtenerDetalle = async (id: string) => ({ id });
   await service.ejecutarDescarga({ codigoOmie: "5202", fecha: "2026-11-13" });

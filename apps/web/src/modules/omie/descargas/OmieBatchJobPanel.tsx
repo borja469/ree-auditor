@@ -12,11 +12,13 @@ const STATUS_LABEL: Record<OmieBatchJob["status"], string> = {
 
 const ITEM_LABEL: Record<OmieDailyBulkDownloadItem["estado"], string> = {
   PROCESADO: "Procesado",
+  PENDIENTE: "Pendiente",
   SIN_DATOS: "Sin datos",
   ERROR: "Error",
   OMITIDO: "Omitido",
   BLOQUEADA: "Bloqueada",
-  APLAZADA: "Aplazada"
+  APLAZADA: "Aplazada",
+  ESPERANDO_PUBLICACION: "Esperando publicación"
 };
 
 type Props = {
@@ -32,7 +34,7 @@ export function OmieBatchJobPanel({ job, jobs, selectedId, onSelect }: Props) {
 
   const stats = useMemo(() => {
     const count: Record<OmieDailyBulkDownloadItem["estado"], number> = {
-      PROCESADO: 0, SIN_DATOS: 0, ERROR: 0, OMITIDO: 0, BLOQUEADA: 0, APLAZADA: 0
+      PROCESADO: 0, PENDIENTE: 0, SIN_DATOS: 0, ERROR: 0, OMITIDO: 0, BLOQUEADA: 0, APLAZADA: 0, ESPERANDO_PUBLICACION: 0
     };
     for (const { item } of job.results) count[item.estado] += 1;
     return count;
@@ -106,6 +108,8 @@ export function OmieBatchJobPanel({ job, jobs, selectedId, onSelect }: Props) {
 
       <div className="omie-job-stats">
         <div className="good"><strong>{stats.PROCESADO}</strong><span>Procesadas</span></div>
+        <div><strong>{stats.PENDIENTE}</strong><span>Pendientes</span></div>
+        <div><strong>{stats.ESPERANDO_PUBLICACION}</strong><span>Esperando publicación</span></div>
         <div><strong>{stats.SIN_DATOS}</strong><span>Sin datos</span></div>
         <div className={issueCount ? "danger" : ""}><strong>{issueCount}</strong><span>Errores y bloqueos</span></div>
         <div><strong>{stats.APLAZADA + stats.OMITIDO}</strong><span>Aplazadas u omitidas</span></div>

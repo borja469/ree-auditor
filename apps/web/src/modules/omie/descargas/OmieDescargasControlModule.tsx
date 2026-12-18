@@ -10,6 +10,7 @@ import { formatDateTime } from "../../ree-losses/ReeLossesHelpers";
 import { LoadStatusBadge, PanelTitle, formatFullDate, formatNumber } from "../../shared/RestoredModuleCommon";
 import { OmieRestrictionsSection } from "./OmieRestrictionsSection";
 import { OmieBatchJobPanel } from "./OmieBatchJobPanel";
+import { OmiePublicationRulesEditor } from "./OmiePublicationRulesEditor";
 
 const AUTOMATION_HOUR_OPTIONS = Array.from({ length: 24 }, (_, index) => String(index).padStart(2, "0"));
 const AUTOMATION_MINUTE_OPTIONS = ["00", "15", "30", "45"];
@@ -19,6 +20,7 @@ const ALWAYS_DOWNLOAD_OPTIONS: Array<{ code: OmieDownloadCodigo; label: string }
   { code: "5603", label: "5603 · Intradiario" }, { code: "4125", label: "4125 · XBID" },
   { code: "4121", label: "4121 · Transacciones" }, { code: "9230", label: "9230 · REER oficial" }
 ];
+const PENDING_DELIVERY_OPTIONS = ALWAYS_DOWNLOAD_OPTIONS.filter(({ code }) => ["4121", "4125", "5219"].includes(code)) as Array<{ code: "4121" | "4125" | "5219"; label: string }>;
 
 type OmieDownloadControlProps = {
   descargas: OmieDownloadControlRow[];
@@ -130,6 +132,7 @@ export function OmieDescargasControlModule({
   const draftAgente = draft.agente ?? "STROM";
   const draftUnidad = draft.uOfertante ?? "STROC01";
   const automation = {
+    publicationRules: automationConfig?.publicationRules ?? [],
     active: false,
     skipProcessed: true,
     daysBack: 3,
@@ -139,9 +142,13 @@ export function OmieDescargasControlModule({
     ...automationConfig,
     alwaysDownloadCodes: Array.isArray(automationConfig?.alwaysDownloadCodes)
       ? automationConfig.alwaysDownloadCodes
-      : ["4121", "4125"] as OmieDownloadCodigo[]
+      : [] as OmieDownloadCodigo[],
+    pendingDeliveryCodes: Array.isArray(automationConfig?.pendingDeliveryCodes)
+      ? automationConfig.pendingDeliveryCodes
+      : ["4121", "4125", "5219"] as Array<"4121" | "4125" | "5219">
   };
   const selectedStatus = minimumStatus?.code === selectedMode ? minimumStatus : undefined;
+  const validPublicationRules = automation.publicationRules.every((rule) => /^([01]\d|2[0-3]):[0-5]\d$/.test(rule.time));
   const exclusion = selectedStatus?.exclusion;
   const exclusionUntil = exclusion?.nextAllowedAt && new Date(exclusion.nextAllowedAt).getTime() > Date.now() ? exclusion.nextAllowedAt : null;
   const minimumUntil = selectedStatus?.nextAllowedAt && new Date(selectedStatus.nextAllowedAt).getTime() > Date.now() ? selectedStatus.nextAllowedAt : null;
@@ -279,6 +286,26 @@ export function OmieDescargasControlModule({
               <span>Omitir descargas ya procesadas</span>
             </label>
             <div className="omie-always-download">
+              <strong>Mantener pendiente hasta finalizar el día de entrega</strong>
+              <small>Los días abiertos se consultan en los horarios programados. A partir de las 06:00 del día siguiente se hace una última consulta válida y se marcan como procesados.</small>
+              <div className="omie-always-download-codes">
+                {PENDING_DELIVERY_OPTIONS.map(({ code, label }) => (
+                  <label className="omie-skip-processed-toggle" key={code}>
+                    <input type="checkbox" checked={automation.pendingDeliveryCodes.includes(code)} disabled={loading || !automationConfig}
+                      onChange={(event) => updateAutomation({
+                        pendingDeliveryCodes: event.target.checked
+                          ? [...automation.pendingDeliveryCodes, code]
+                          : automation.pendingDeliveryCodes.filter((item) => item !== code),
+                        alwaysDownloadCodes: event.target.checked
+                          ? automation.alwaysDownloadCodes.filter((item) => item !== code)
+                          : automation.alwaysDownloadCodes
+                      })} />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="omie-always-download">
               <strong>Descargar siempre aunque esté procesada</strong>
               <div className="omie-always-download-codes">
                 {automation.alwaysDownloadCodes.map((code) => (
@@ -295,7 +322,8 @@ export function OmieDescargasControlModule({
                   value="" onChange={(event) => {
                     const code = event.target.value as OmieDownloadCodigo;
                     if (code && !automation.alwaysDownloadCodes.includes(code)) {
-                      updateAutomation({ alwaysDownloadCodes: [...automation.alwaysDownloadCodes, code] });
+                      updateAutomation({ alwaysDownloadCodes: [...automation.alwaysDownloadCodes, code],
+                        pendingDeliveryCodes: automation.pendingDeliveryCodes.filter((item) => item !== code) });
                     }
                   }}>
                   <option value="">Selecciona un código</option>
@@ -306,9 +334,12 @@ export function OmieDescargasControlModule({
               </label>
             </div>
           </div>
-          <small>Con la casilla marcada, solo las consultas de la lista se repiten si ya están procesadas. Las descargas manuales usan esta selección ahora; guarda el automatismo para sus horarios.</small>
+          <small>La política de día de entrega prevalece para los códigos seleccionados. Las descargas manuales usan esta selección ahora; pulsa Guardar configuración de descargas para aplicarla también a los horarios.</small>
+          <OmiePublicationRulesEditor rules={automation.publicationRules} options={ALWAYS_DOWNLOAD_OPTIONS}
+            disabled={loading || !automationConfig} onChange={(publicationRules) => updateAutomation({ publicationRules })} />
+          {!validPublicationRules && <p role="status">Completa la hora de todas las reglas de publicación para guardar.</p>}
           <div className="omie-toolbar compact" style={{ marginTop: 12 }}>
-            <button className="secondary-button" disabled={loading || !automationConfig} onClick={() => onAutomationSave(automation)} type="button">
+            <button className="secondary-button" disabled={loading || !automationConfig || !validPublicationRules} onClick={() => onAutomationSave(automation)} type="button">
               <Clock3 size={16} />
               Guardar configuración de descargas
             </button>
@@ -339,7 +370,7 @@ export function OmieDescargasControlModule({
               <AutomationTimeSelect disabled={loading} value={session} onChange={(value) => updateAutomationSession(index, value)} />
             </label>
           ))}
-          <button className="secondary-button" disabled={loading || !automationConfig} onClick={() => onAutomationSave(automation)} type="button">
+          <button className="secondary-button" disabled={loading || !automationConfig || !validPublicationRules} onClick={() => onAutomationSave(automation)} type="button">
             <Clock3 size={16} />
             Guardar
           </button>

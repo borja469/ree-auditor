@@ -1,6 +1,8 @@
 import { BadRequestException, Body, Controller, Get, Param, Post, Put, Query } from "@nestjs/common";
 import { OmieDownloadEstado, OmieTipoDocumento, OmieTipoPrecio } from "@prisma/client";
 import { OmieBatchJobService } from "./omie-batch-job.service";
+import { isPendingDeliveryCode, type PendingDeliveryCode } from "./omie-delivery-policy";
+import { parsePublicationRules } from "./omie-publication-policy";
 import {
   OmieControlCodigo,
   OmieControlModulo,
@@ -42,10 +44,13 @@ export class OmieDescargasController {
 
   @Post("ejecutar")
   async ejecutarDescarga(@Body() body: unknown, @Query("force") force?: string, @Query("skipProcessed") skipProcessed?: string,
-    @Query("alwaysDownloadCodes") alwaysDownloadCodes?: string) {
+    @Query("alwaysDownloadCodes") alwaysDownloadCodes?: string, @Query("pendingDeliveryCodes") pendingDeliveryCodes?: string) {
+    const pendingCodes = pendingDeliveryCodes === undefined ? undefined : parsePendingDeliveryCodes(pendingDeliveryCodes ? pendingDeliveryCodes.split(",") : []);
+    const skip = parseOptionalBoolean(skipProcessed);
     return this.omieDescargasService.ejecutarDescarga(parseExecuteBody(body), {
-      force: parseBoolean(force), skipProcessed: parseOptionalBoolean(skipProcessed),
-      alwaysDownloadCodes: parseAlwaysDownloadCodes(alwaysDownloadCodes)
+      force: parseBoolean(force), skipProcessed: skip,
+      alwaysDownloadCodes: parseAlwaysDownloadCodes(alwaysDownloadCodes),
+      pendingDeliveryCodes: pendingCodes, automation: pendingCodes !== undefined && skip !== false
     });
   }
 
@@ -145,6 +150,8 @@ function parseAutomationBody(body: unknown): OmieAutomationConfigInput {
     active: typeof body.active === "boolean" ? body.active : undefined,
     skipProcessed: typeof body.skipProcessed === "boolean" ? body.skipProcessed : undefined,
     alwaysDownloadCodes: parseAlwaysDownloadCodes(body.alwaysDownloadCodes),
+    pendingDeliveryCodes: parsePendingDeliveryCodes(body.pendingDeliveryCodes),
+    publicationRules: body.publicationRules === undefined ? undefined : parsePublicationRules(body.publicationRules),
     daysBack: body.daysBack === undefined ? undefined : parsePositiveInteger(body.daysBack, "daysBack"),
     sessions
   };
@@ -280,6 +287,14 @@ function parseAlwaysDownloadCodes(value: unknown): OmieControlCodigo[] | undefin
     throw new BadRequestException("alwaysDownloadCodes debe ser una lista de códigos OMIE.");
   }
   return [...new Set(codes.map((code: string) => parseRequiredCodigo(code)))];
+}
+
+function parsePendingDeliveryCodes(value: unknown): PendingDeliveryCode[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || !value.every(isPendingDeliveryCode)) {
+    throw new BadRequestException("pendingDeliveryCodes solo admite 4121, 4125 y 5219.");
+  }
+  return [...new Set(value)];
 }
 
 function parsePositiveInteger(value: unknown, fieldName: string) {

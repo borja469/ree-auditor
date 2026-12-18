@@ -1,0 +1,1 @@
+ALTER TABLE "omie_automation_config" ADD COLUMN "publication_rules" JSONB NOT NULL DEFAULT '[{"code":"5202","session":null,"dayOffset":-1,"time":"13:10"},{"code":"5603","session":"01","dayOffset":-1,"time":"15:30"},{"code":"5603","session":"02","dayOffset":-1,"time":"22:30"},{"code":"5603","session":"03","dayOffset":0,"time":"10:30"}]';

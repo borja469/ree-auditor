@@ -12280,11 +12280,12 @@ select:disabled {
 }
 .omie-download-policy {
   display: grid;
-  grid-template-columns: minmax(210px, 0.7fr) minmax(280px, 1.3fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   align-items: start;
   margin: 12px 0 6px;
 }
+.omie-download-policy > .omie-skip-processed-toggle { grid-column: 1 / -1; }
 .omie-download-policy .omie-skip-processed-toggle { margin: 8px 0; }
 .omie-always-download {
   display: grid;
@@ -12302,3 +12303,9 @@ select:disabled {
 @media (max-width: 720px) {
   .omie-download-policy { grid-template-columns: minmax(0, 1fr); }
 }
+.omie-publication-editor { display: grid; gap: 12px; margin-top: 20px; padding-top: 16px; border-top: 1px solid #dce3ec; }
+.omie-publication-editor p { margin: 0; font-size: 13px; }
+.omie-publication-row { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(150px, 1fr) 130px auto; gap: 12px; align-items: end; }
+.omie-publication-row > strong { align-self: center; font-size: 13px; }
+@media (max-width: 1000px) { .omie-publication-row { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 540px) { .omie-publication-row { grid-template-columns: 1fr; } }

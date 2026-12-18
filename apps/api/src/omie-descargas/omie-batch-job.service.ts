@@ -4,14 +4,15 @@ import { randomUUID } from "node:crypto";
 import { PrismaService } from "../prisma/prisma.service";
 import { OmieEnvironmentService } from "../omie-siom2/omie-environment.service";
 import { buildAutomationDownloadDates, buildDailyBulkTasks, DEFAULT_ALWAYS_DOWNLOAD_CODES, OmieDescargasService, type OmieControlCodigo, type OmieDownloadDailyBulkItem } from "./omie-descargas.service";
+import { DEFAULT_PENDING_DELIVERY_CODES, type PendingDeliveryCode } from "./omie-delivery-policy";
 
 const POLL_MS = 3_000;
 const LEASE_MS = 60_000;
 const HEARTBEAT_MS = 15_000;
 const ACTIVE = ["PENDING", "RUNNING"];
 
-type DayRequest = { fecha: string; force: boolean; skipProcessed?: boolean; alwaysDownloadCodes?: OmieControlCodigo[] };
-type AutomationRequest = { session: string; daysBack: number; dates: string[]; skipProcessed?: boolean; alwaysDownloadCodes?: OmieControlCodigo[] };
+type DayRequest = { fecha: string; force: boolean; skipProcessed?: boolean; alwaysDownloadCodes?: OmieControlCodigo[]; pendingDeliveryCodes?: PendingDeliveryCode[] };
+type AutomationRequest = { session: string; daysBack: number; dates: string[]; skipProcessed?: boolean; alwaysDownloadCodes?: OmieControlCodigo[]; pendingDeliveryCodes?: PendingDeliveryCode[] };
 type ProgressItem = { fecha: string; item: OmieDownloadDailyBulkItem };
 
 @Injectable()
@@ -43,8 +44,9 @@ export class OmieBatchJobService implements OnModuleInit, OnModuleDestroy {
     const config = await this.downloads.obtenerAutomatizacion();
     const resolvedSkip = skipProcessed ?? config.skipProcessed;
     const resolvedCodes = [...new Set(alwaysDownloadCodes ?? config.alwaysDownloadCodes ?? DEFAULT_ALWAYS_DOWNLOAD_CODES)].sort();
-    const request: DayRequest = { fecha, force, skipProcessed: resolvedSkip, alwaysDownloadCodes: resolvedCodes };
-    return this.enqueue(environment, "DAY", `DAY|${fecha}|${force}|${resolvedSkip}|${resolvedCodes.join(",")}`, request, buildDailyBulkTasks(fecha).length);
+    const pendingDeliveryCodes = [...new Set(config.pendingDeliveryCodes ?? DEFAULT_PENDING_DELIVERY_CODES)].sort() as PendingDeliveryCode[];
+    const request: DayRequest = { fecha, force, skipProcessed: resolvedSkip, alwaysDownloadCodes: resolvedCodes, pendingDeliveryCodes };
+    return this.enqueue(environment, "DAY", `DAY|${fecha}|${force}|${resolvedSkip}|${resolvedCodes.join(",")}|${pendingDeliveryCodes.join(",")}`, request, buildDailyBulkTasks(fecha).length);
   }
 
   async enqueueAutomation(session: string, daysBack: number, runKey?: string, skipProcessed?: boolean, alwaysDownloadCodes?: OmieControlCodigo[]) {
@@ -56,8 +58,9 @@ export class OmieBatchJobService implements OnModuleInit, OnModuleDestroy {
     const config = await this.downloads.obtenerAutomatizacion();
     const resolvedSkip = skipProcessed ?? config.skipProcessed;
     const resolvedCodes = [...new Set(alwaysDownloadCodes ?? config.alwaysDownloadCodes ?? DEFAULT_ALWAYS_DOWNLOAD_CODES)].sort();
-    const request: AutomationRequest = { session, daysBack, dates, skipProcessed: resolvedSkip, alwaysDownloadCodes: resolvedCodes };
-    const key = `AUTOMATION|${runKey ?? "MANUAL"}|${session}|${daysBack}|${dates[0]}|${resolvedSkip}|${resolvedCodes.join(",")}`;
+    const pendingDeliveryCodes = [...new Set(config.pendingDeliveryCodes ?? DEFAULT_PENDING_DELIVERY_CODES)].sort() as PendingDeliveryCode[];
+    const request: AutomationRequest = { session, daysBack, dates, skipProcessed: resolvedSkip, alwaysDownloadCodes: resolvedCodes, pendingDeliveryCodes };
+    const key = `AUTOMATION|${runKey ?? "MANUAL"}|${session}|${daysBack}|${dates[0]}|${resolvedSkip}|${resolvedCodes.join(",")}|${pendingDeliveryCodes.join(",")}`;
     return this.enqueue(environment, "AUTOMATION", key, request, dates.length * buildDailyBulkTasks(dates[0]).length);
   }
 
@@ -171,13 +174,15 @@ export class OmieBatchJobService implements OnModuleInit, OnModuleDestroy {
         ? await this.downloads.descargarTodoElDia({ fecha: (request as DayRequest).fecha }, {
           force: (request as DayRequest).force, skipProcessed: (request as DayRequest).skipProcessed,
           alwaysDownloadCodes: (request as DayRequest).alwaysDownloadCodes,
+          pendingDeliveryCodes: (request as DayRequest).pendingDeliveryCodes, automation: true,
           onItem: (item) => onItem(item, (request as DayRequest).fecha),
           onStartItem: (task) => onStartItem(task, (request as DayRequest).fecha)
         })
         : await this.downloads.ejecutarAutomatizacion(
           (request as AutomationRequest).session, (request as AutomationRequest).daysBack,
           (item, fecha) => onItem(item, fecha), (request as AutomationRequest).dates, onStartItem,
-          (request as AutomationRequest).skipProcessed, (request as AutomationRequest).alwaysDownloadCodes
+          (request as AutomationRequest).skipProcessed, (request as AutomationRequest).alwaysDownloadCodes,
+          (request as AutomationRequest).pendingDeliveryCodes
         );
       const updated = await this.prisma.omieBatchJob.updateMany({
         where: { id: job.id, status: "RUNNING", ownerToken, leaseUntil: { gt: new Date() } },

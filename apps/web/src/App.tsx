@@ -840,7 +840,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
     try {
       const daysBack = omieAutomationConfig?.daysBack ?? 3;
       const job = await executeOmieAutomation(daysBack, omieAutomationConfig?.skipProcessed ?? true,
-        omieAutomationConfig?.alwaysDownloadCodes ?? ["4121", "4125"]);
+        omieAutomationConfig?.alwaysDownloadCodes ?? []);
       setSelectedOmieBatchJobId(job.id);
       setMessage({
         tone: "info",
@@ -894,7 +894,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
       }
 
       const response = await executeOmieDescarga(request, true, omieAutomationConfig?.skipProcessed ?? true,
-        omieAutomationConfig?.alwaysDownloadCodes ?? ["4121", "4125"]);
+        omieAutomationConfig?.alwaysDownloadCodes ?? [], omieAutomationConfig?.pendingDeliveryCodes ?? ["4121", "4125", "5219"]);
       setSelectedOmieDownloadDetail(response.download);
       await refreshAfterOmieDownload(response.download);
       const feedback: Message = {
@@ -929,7 +929,7 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
       }
 
       const job = await executeOmieDescargaDiaria(fecha, true, omieAutomationConfig?.skipProcessed ?? true,
-        omieAutomationConfig?.alwaysDownloadCodes ?? ["4121", "4125"]);
+        omieAutomationConfig?.alwaysDownloadCodes ?? []);
       setSelectedOmieBatchJobId(job.id);
       setOmieDownloadFilters((current) => ({
         ...current,
@@ -969,8 +969,8 @@ function AuthenticatedApp({ user, onLogout }: { user: string; onLogout: () => vo
     }
 
     try {
-      const response = force ? await redownloadOmieDescarga(row.id, omieAutomationConfig?.skipProcessed ?? true,
-        omieAutomationConfig?.alwaysDownloadCodes ?? ["4121", "4125"]) : await reprocessOmieDescarga(row.id);
+      const response = force ? await redownloadOmieDescarga(row.id, false,
+        omieAutomationConfig?.alwaysDownloadCodes ?? []) : await reprocessOmieDescarga(row.id);
       setSelectedOmieDownloadDetail(response.download);
       await refreshAfterOmieDownload(response.download);
       setMessage({

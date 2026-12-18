@@ -36,6 +36,7 @@ test("5202 rechaza Fault, error interno, estructura ajena y parámetros incohere
 test("el servicio registra ERROR y no persiste precios si recibe un Fault", async () => {
   const states: string[] = [];
   const prisma = {
+    omieAutomationConfig: { findUnique: async () => null },
     omiePriceDownload: {
       findFirst: async () => null,
       create: async () => ({ id: "download-test", estado: "DESCARGANDO" }),
@@ -58,6 +59,7 @@ test("vacío válido y Fault conservan una descarga previa con datos sin borrar 
   let row = { ...previous };
   let transactions = 0;
   const prisma = {
+    omieAutomationConfig: { findUnique: async () => null },
     omiePriceDownload: {
       findFirst: async () => row,
       update: async ({ data }: { data: Record<string, unknown> }) => { row = { ...row, ...data } as typeof row; return row; },
@@ -96,6 +98,7 @@ test("aviso conocido 5603 deja SIN_DATOS sin borrar precios y conserva el intent
     createdAt: date, updatedAt: date };
   let deletes = 0;
   const prisma = {
+    omieAutomationConfig: { findUnique: async () => null },
     omiePriceDownload: { findFirst: async () => row, update: async ({ data }: { data: object }) => (row = { ...row, ...data }),
       findMany: async () => [row] },
     omiePrice: { findMany: async () => [], deleteMany: async () => { deletes++; } },

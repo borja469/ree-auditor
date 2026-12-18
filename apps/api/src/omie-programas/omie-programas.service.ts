@@ -18,11 +18,14 @@ import {
 } from "../omie-siom2/omie-energia";
 import { OmieSiom2ClientService } from "../omie-siom2/omie-siom2-client.service";
 import type { OmieConsultaEncolumnadaFila, OmieConsultaEncolumnadaResult } from "../omie-siom2/omie-siom2.types";
+import { isFinalDeliverySnapshot } from "../omie-descargas/omie-delivery-policy";
 
 const DEFAULT_VERSION = 1;
 
 type SyncOptions = {
   force?: boolean;
+  deliveryPending?: boolean;
+  deliveryPolicy?: boolean;
 };
 
 type DownloadKey = {
@@ -113,7 +116,7 @@ export class OmieProgramasService {
   async sincronizarIncrementos(fecha: string, options: SyncOptions = {}, uOfertante: OmieEnergiaUnidad = OMIE_ENERGIA_STROM_UOFERTANTE) {
     const key: DownloadKey = { tipoDocumento: OmieTipoDocumento.INC, fechaPrograma: parseDateOnly(fecha), sesion: null, version: DEFAULT_VERSION, uOfertante };
     const existing = await this.findLatestDownload(key, OmieDownloadEstado.PROCESADO);
-    if (existing && !options.force) {
+    if (existing && !options.force && (!options.deliveryPolicy || isFinalDeliverySnapshot(fecha, existing.fechaDescarga))) {
       return { message: "Ya existe descarga procesada", download: serializeDownload(existing) };
     }
     const previous = await this.findLatestDownload(key);
@@ -132,7 +135,7 @@ export class OmieProgramasService {
           outcome: "EMPTY_PRESERVED", previousDownloadAt: previous.fechaDescarga,
           reason: "Respuesta vacía válida; los datos anteriores no han sido reemplazados." });
         const restored = await fencedWrite(this.prisma, (tx) => tx.omieDownload.update({ where: { id: download.id }, data: {
-          estado: previous.estado, fechaDescarga: previous.fechaDescarga, registros: previous.registros,
+          estado: options.deliveryPolicy ? OmieDownloadEstado.PENDIENTE : previous.estado, fechaDescarga: previous.fechaDescarga, registros: previous.registros,
           hashContenido: previous.hashContenido, nombreFichero: previous.nombreFichero, mensajeError: previous.mensajeError
         } }));
         return { message: "Respuesta vacía válida; se conservan datos de una descarga anterior, sin reemplazarlos.", download: serializeDownload(restored) };
@@ -150,7 +153,7 @@ export class OmieProgramasService {
           })) });
         }
         return tx.omieDownload.update({ where: { id: download.id }, data: {
-          estado: OmieDownloadEstado.PROCESADO, registros: incrementos.length,
+          estado: options.deliveryPending ? OmieDownloadEstado.PENDIENTE : OmieDownloadEstado.PROCESADO, registros: incrementos.length,
           hashContenido: createHash("sha256").update(result.xml || JSON.stringify(result.filas ?? [])).digest("hex"),
           nombreFichero: buildNombreFichero(key), mensajeError: null, fechaDescarga
         } });

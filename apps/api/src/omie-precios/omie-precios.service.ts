@@ -15,6 +15,8 @@ import type {
 } from "../omie-siom2/omie-siom2.types";
 import { PrismaService } from "../prisma/prisma.service";
 import { attachOmieDownloadId, fencedTransaction, fencedWrite } from "../omie-descargas/omie-download-claim.service";
+import { isFinalDeliverySnapshot } from "../omie-descargas/omie-delivery-policy";
+import { assertOmiePublicationReady, readPublicationRules } from "../omie-descargas/omie-publication-policy";
 
 const DEFAULT_VERSION = 1;
 const OMIE_PRECIO_MD_CODIGO = "5202";
@@ -26,6 +28,8 @@ const DIAGNOSTICO_MI_SESIONES = OMIE_INTRADAY_ACTIVE_SESSIONS;
 
 type SyncOptions = {
   force?: boolean;
+  deliveryPending?: boolean;
+  deliveryPolicy?: boolean;
 };
 
 type PriceDownloadKey = {
@@ -123,7 +127,7 @@ export class OmiePreciosService {
         orderBy: [{ tipoPrecio: "asc" }, { sesion: "asc" }, { periodo: "asc" }]
       }),
       this.prisma.omiePriceDownload.findMany({
-        where: { fechaPrograma, estado: OmieDownloadEstado.PROCESADO },
+        where: { fechaPrograma, estado: { in: [OmieDownloadEstado.PROCESADO, OmieDownloadEstado.PENDIENTE] } },
         orderBy: { fechaDescarga: "desc" }
       })
     ]);
@@ -210,7 +214,7 @@ export class OmiePreciosService {
     };
 
     const existingProcessed = await this.findLatestDownload(key, OmieDownloadEstado.PROCESADO);
-    if (existingProcessed && !params.options.force) {
+    if (existingProcessed && !params.options.force && (!params.options.deliveryPolicy || isFinalDeliverySnapshot(formatDateOnly(key.fechaPrograma), existingProcessed.fechaDescarga))) {
       return {
         message: "Ya existe descarga procesada",
         download: serializePriceDownload(existingProcessed),
@@ -218,6 +222,7 @@ export class OmiePreciosService {
       };
     }
 
+    assertOmiePublicationReady(params.tipoPrecio === OmieTipoPrecio.MD ? "5202" : params.tipoPrecio === OmieTipoPrecio.MI ? "5603" : "4125", params.fecha, params.sesion, new Date(), await readPublicationRules(this.prisma));
     const previous = await this.findLatestDownload(key);
     const download = await this.prepareDownload(key);
     await attachOmieDownloadId(download.id);
@@ -250,7 +255,7 @@ export class OmiePreciosService {
           outcome: "EMPTY_PRESERVED", previousDownloadAt: previous.fechaDescarga,
           reason: "Respuesta vacía válida; los datos anteriores no han sido reemplazados." });
         const restored = await fencedWrite(this.prisma, (tx) => tx.omiePriceDownload.update({ where: { id: download.id }, data: {
-          estado: previous.estado, registros: previous.registros, fechaDescarga: previous.fechaDescarga,
+          estado: params.options.deliveryPolicy ? OmieDownloadEstado.PENDIENTE : previous.estado, registros: previous.registros, fechaDescarga: previous.fechaDescarga,
           hashContenido: previous.hashContenido, mensajeError: previous.mensajeError
         } }));
         return { message: "Respuesta vacía válida; se conservan datos de una descarga anterior, sin reemplazarlos.",
@@ -278,7 +283,7 @@ export class OmiePreciosService {
         return tx.omiePriceDownload.update({
           where: { id: download.id },
           data: {
-            estado: OmieDownloadEstado.PROCESADO,
+            estado: params.options.deliveryPending ? OmieDownloadEstado.PENDIENTE : OmieDownloadEstado.PROCESADO,
             registros: periodos.length,
             hashContenido,
             mensajeError: null,

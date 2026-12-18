@@ -2,8 +2,41 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { buildAutomationDownloadDates, buildDailyBulkTasks, claimDownloadIdForResult, OmieDescargasService } from "./omie-descargas.service";
 import { mapIncrementos, OmieProgramasService } from "../omie-programas/omie-programas.service";
+import { deliveryDayClosed, isFinalDeliverySnapshot } from "./omie-delivery-policy";
 
 void describe("omie descargas automatizacion", () => {
+  void it("cierra el día de entrega desde las 06:00 de Madrid, también en cambio horario", () => {
+    assert.equal(deliveryDayClosed("2026-03-28", new Date("2026-03-29T03:59:00Z")), false);
+    assert.equal(deliveryDayClosed("2026-03-28", new Date("2026-03-29T04:00:00Z")), true);
+    assert.equal(deliveryDayClosed("2026-10-24", new Date("2026-10-25T04:59:00Z")), false);
+    assert.equal(deliveryDayClosed("2026-10-24", new Date("2026-10-25T05:00:00Z")), true);
+    assert.equal(isFinalDeliverySnapshot("2026-12-16", new Date("2026-12-16T18:00:00Z")), false);
+    assert.equal(isFinalDeliverySnapshot("2026-12-16", new Date("2026-12-17T05:00:00Z")), true);
+  });
+  void it("aplica la política a las tres consultas y deja de forzar los días cerrados", async () => {
+    const sent: Array<{ code: string; force?: boolean; deliveryPending?: boolean; deliveryPolicy?: boolean }> = [];
+    const capture = (code: string) => async (_date: string, options: { force?: boolean; deliveryPending?: boolean; deliveryPolicy?: boolean }) => {
+      sent.push({ code, ...options });
+      return { message: "Descarga procesada", download: { id: "download" } };
+    };
+    const claims = { claim: async () => ({ acquired: true, row: {} }), run: async (_row: unknown, action: () => Promise<unknown>) => action() };
+    const service = new OmieDescargasService({ omieAutomationConfig: { findUnique: async () => null } } as never,
+      { sincronizarIncrementos: capture("5219") } as never,
+      { sincronizarXbid: capture("4125") } as never,
+      { descargarHistorico: async (from: string, _to: string, options: { force?: boolean; deliveryPending?: boolean; deliveryPolicy?: boolean }) => capture("4121")(from, options) } as never,
+      {} as never, undefined, claims as never);
+    (service as any).buildExecutionResponse = async (message: string) => ({ message, download: { id: "download" } });
+    const policy = { force: true, skipProcessed: true, alwaysDownloadCodes: [], pendingDeliveryCodes: ["4121", "4125", "5219"] as const, automation: true };
+    for (const date of ["2099-12-17", "2020-12-17"]) {
+      await service.ejecutarDescarga({ codigoOmie: "4121", fechaDesde: date, fechaHasta: date }, { ...policy, pendingDeliveryCodes: [...policy.pendingDeliveryCodes] });
+      await service.ejecutarDescarga({ codigoOmie: "4125", fecha: date }, { ...policy, pendingDeliveryCodes: [...policy.pendingDeliveryCodes] });
+      await service.ejecutarDescarga({ codigoOmie: "5219", fecha: date }, { ...policy, pendingDeliveryCodes: [...policy.pendingDeliveryCodes] });
+    }
+    assert.deepEqual(sent.map(({ code, force, deliveryPending, deliveryPolicy }) => ({ code, force, deliveryPending, deliveryPolicy })), [
+      ...["4121", "4125", "5219"].map((code) => ({ code, force: true, deliveryPending: true, deliveryPolicy: true })),
+      ...["4121", "4125", "5219"].map((code) => ({ code, force: false, deliveryPending: false, deliveryPolicy: true }))
+    ]);
+  });
   void it("no intenta guardar el identificador compuesto REER en la columna UUID de reclamaciones", () => {
     assert.equal(claimDownloadIdForResult("9230", "reer-official:2026-11-18:1:STROM"), undefined);
     const id = "8360bf7d-0235-4278-b849-8bdbf0c4a143";
@@ -36,7 +69,7 @@ void describe("omie descargas automatizacion", () => {
 
   void it("la descarga forzada omite procesadas por defecto y permite actualizar al desmarcar la opción", async () => {
     const sent: boolean[] = [];
-    const prisma = { omieAutomationConfig: { upsert: async () => ({ skipProcessed: true }) } };
+    const prisma = { omieAutomationConfig: { findUnique: async () => null, upsert: async () => ({ skipProcessed: true }) } };
     const prices = { sincronizarMercadoDiario: async (_fecha: string, options: { force?: boolean }) => {
       sent.push(Boolean(options.force));
       return { message: options.force ? "Actualizada" : "Ya existe descarga procesada", download: { id: "download" } };
@@ -56,7 +89,7 @@ void describe("omie descargas automatizacion", () => {
 
   void it("descarga siempre las consultas exceptuadas aunque se omitan las procesadas", async () => {
     const sent: boolean[] = [];
-    const prisma = { omieAutomationConfig: { upsert: async () => ({ skipProcessed: true, alwaysDownloadCodes: ["4121", "4125"] }) } };
+    const prisma = { omieAutomationConfig: { findUnique: async () => null, upsert: async () => ({ skipProcessed: true, alwaysDownloadCodes: ["4121", "4125"] }) } };
     const prices = { sincronizarXbid: async (_fecha: string, options: { force?: boolean }) => {
       sent.push(Boolean(options.force));
       return { message: "Actualizada", download: { id: "download" } };

@@ -73,7 +73,7 @@ test("startup marks expired deferred work interrupted without claiming or sendin
 test("manual bulk reports 8100 blocks; automatic bulk queues them without recording failures", async () => {
   const queued: unknown[] = [];
   const blocked = async () => { throw new OmieExclusionDeferredError("5202", new Date("2026-11-16T11:00:02Z"), "Europe/Madrid"); };
-  const service = new OmieDescargasService({} as never,
+  const service = new OmieDescargasService({ omieAutomationConfig: { findUnique: async () => null } } as never,
     { sincronizarPvd: blocked, sincronizarPhf: blocked, sincronizarIncrementos: blocked } as never,
     { sincronizarMercadoDiario: blocked, sincronizarMercadoIntradiario: blocked, sincronizarXbid: blocked } as never,
     { descargarHistorico: blocked } as never, { sincronizarOficial9230: blocked } as never,
@@ -94,7 +94,7 @@ test("blocked forced download keeps the prior processed price metadata", async (
   const prior = { id: "saved", estado: OmieDownloadEstado.PROCESADO, fechaDescarga: new Date("2026-11-12T12:00:00Z"),
     registros: 24, hashContenido: "previous-hash", mensajeError: null };
   let current = { ...prior };
-  const prisma = { omiePriceDownload: {
+  const prisma = { omieAutomationConfig: { findUnique: async () => null }, omiePriceDownload: {
     findFirst: async () => current,
     update: async ({ data }: any) => { current = { ...current, ...data }; return current; }
   } };

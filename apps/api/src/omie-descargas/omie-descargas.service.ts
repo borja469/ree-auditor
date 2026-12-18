@@ -16,6 +16,8 @@ import { withOmieOperation } from "../omie-siom2/omie-operation-context";
 import { OmieExclusionDeferredError } from "../omie-siom2/omie-exclusion.service";
 import { OmieDeferredDownloadService } from "./omie-deferred-download.service";
 import { OmieDownloadClaimService } from "./omie-download-claim.service";
+import { DEFAULT_PENDING_DELIVERY_CODES, deliveryDayClosed, isPendingDeliveryCode, type PendingDeliveryCode } from "./omie-delivery-policy";
+import { assertOmiePublicationReady, OmiePublicationPendingError, readPublicationRules, parsePublicationRules, DEFAULT_PUBLICATION_RULES, type OmiePublicationRule } from "./omie-publication-policy";
 
 const MAX_CONTROL_ROWS = 500;
 
@@ -23,7 +25,7 @@ export type OmieControlModulo = "Programas" | "Precios" | "Transacciones" | "REE
 export type OmieControlOrigen = "programas" | "precios" | "transacciones" | "reer-oficial";
 export type OmieControlTipo = OmieTipoDocumento | OmieTipoPrecio | "TRANSACCIONES" | "REER_OFICIAL_9230";
 export type OmieControlCodigo = "5302" | "5608" | "5219" | "5202" | "5603" | "4125" | "4121" | "9230";
-export const DEFAULT_ALWAYS_DOWNLOAD_CODES: OmieControlCodigo[] = ["4121", "4125"];
+export const DEFAULT_ALWAYS_DOWNLOAD_CODES: OmieControlCodigo[] = [];
 
 export type OmieDownloadControlFilters = {
   fechaDesde?: string;
@@ -90,7 +92,7 @@ export type OmieDownloadDailyBulkItem = {
   consulta: string;
   sesion: string | null;
   uOfertante: OmieEnergiaUnidad | null;
-  estado: "PROCESADO" | "SIN_DATOS" | "ERROR" | "OMITIDO" | "BLOQUEADA" | "APLAZADA";
+  estado: "PROCESADO" | "PENDIENTE" | "SIN_DATOS" | "ERROR" | "OMITIDO" | "BLOQUEADA" | "APLAZADA" | "ESPERANDO_PUBLICACION";
   registros: number;
   mensaje: string;
   downloadId: string | null;
@@ -115,6 +117,8 @@ export type OmieAutomationConfigDto = {
   active: boolean;
   skipProcessed: boolean;
   alwaysDownloadCodes: OmieControlCodigo[];
+  pendingDeliveryCodes: PendingDeliveryCode[];
+  publicationRules: OmiePublicationRule[];
   daysBack: number;
   sessions: [string, string, string];
   lastRunKey: string | null;
@@ -142,9 +146,11 @@ export type OmieAutomationRunResponse = {
 };
 
 export type OmieAutomationConfigInput = {
+  publicationRules?: OmiePublicationRule[];
   active?: boolean;
   skipProcessed?: boolean;
   alwaysDownloadCodes?: OmieControlCodigo[];
+  pendingDeliveryCodes?: PendingDeliveryCode[];
   daysBack?: number;
   sessions?: string[];
 };
@@ -153,6 +159,10 @@ type SyncOptions = {
   force?: boolean;
   skipProcessed?: boolean;
   alwaysDownloadCodes?: OmieControlCodigo[];
+  pendingDeliveryCodes?: PendingDeliveryCode[];
+  automation?: boolean;
+  deliveryPending?: boolean;
+  deliveryPolicy?: boolean;
   deferExcluded?: boolean;
   onItem?: (item: OmieDownloadDailyBulkItem, completed: number) => Promise<void>;
   onStartItem?: (task: ReturnType<typeof buildDailyBulkTasks>[number]) => Promise<void>;
@@ -281,6 +291,8 @@ export class OmieDescargasService {
       try { requireActiveOmieIntradaySession(request.sesion ?? ""); }
       catch { throw new BadRequestException("Solo se permiten las sesiones intradiarias 01, 02 y 03."); }
     }
+    const publicationRules = await readPublicationRules(this.prisma);
+    assertOmiePublicationReady(request.codigoOmie, request.fechaHasta ?? request.fecha ?? request.fechaDesde, request.sesion, new Date(), publicationRules);
     return withOmieOperation(async (operationId) => {
       this.operationLogger.log(`OMIE operation=${operationId} action=ejecutarDescarga code=${request.codigoOmie} force=${Boolean(options.force)}.`);
       const config = options.force && (options.skipProcessed === undefined || options.alwaysDownloadCodes === undefined)
@@ -288,7 +300,14 @@ export class OmieDescargasService {
       const alwaysDownloadCodes = options.alwaysDownloadCodes ?? (config?.alwaysDownloadCodes as OmieControlCodigo[] | undefined) ?? DEFAULT_ALWAYS_DOWNLOAD_CODES;
       const skipProcessed = options.force && (options.skipProcessed ?? config?.skipProcessed ?? true)
         && !alwaysDownloadCodes.includes(request.codigoOmie);
-      const syncOptions = skipProcessed ? { ...options, force: false } : options;
+      const date = request.fecha ?? request.fechaDesde;
+      const policyActive = Boolean(options.automation && date && options.pendingDeliveryCodes?.includes(request.codigoOmie as PendingDeliveryCode)
+        && isPendingDeliveryCode(request.codigoOmie)
+        && (request.codigoOmie !== "4121" || date === (request.fechaHasta ?? date)));
+      const closed = policyActive && date ? deliveryDayClosed(date) : false;
+      const syncOptions = policyActive
+        ? { ...options, force: !closed, deliveryPending: !closed, deliveryPolicy: true }
+        : skipProcessed ? { ...options, force: false } : options;
       if (!this.claims) throw new Error("Reclamación compartida OMIE no disponible.");
       const claim = await this.claims.claim(request, operationId, Boolean(options.force));
       if (!claim.acquired) throw new ConflictException({
@@ -375,12 +394,20 @@ export class OmieDescargasService {
           consulta: task.consulta,
           sesion: task.sesion,
           uOfertante: task.uOfertante,
-          estado: skipped ? "OMITIDO" : response.download.estado === OmieDownloadEstado.ERROR ? "ERROR" : response.download.registros === 0 ? "SIN_DATOS" : "PROCESADO",
+          estado: skipped ? "OMITIDO" : response.download.estado === OmieDownloadEstado.ERROR ? "ERROR" : response.download.estado === OmieDownloadEstado.PENDIENTE ? "PENDIENTE" : response.download.registros === 0 ? "SIN_DATOS" : "PROCESADO",
           registros: response.download.registros,
           mensaje: skipped ? "Ya existe descarga procesada" : response.message,
           downloadId: response.download.id
         });
       } catch (error) {
+        if (error instanceof OmiePublicationPendingError) {
+          resultados.push({
+            codigoOmie: task.codigoOmie, modulo: task.modulo, consulta: task.consulta,
+            sesion: task.sesion, uOfertante: task.uOfertante, estado: "ESPERANDO_PUBLICACION",
+            registros: 0, mensaje: error.message, downloadId: null
+          });
+          continue;
+        }
         if (error instanceof ConflictException && !(error instanceof OmieExclusionDeferredError)) {
           const state = error.getResponse() as { operationId?: string; status?: string; message?: string };
           resultados.push({
@@ -426,7 +453,7 @@ export class OmieDescargasService {
       fecha,
       force: Boolean(options.force),
       totalConsultas: tasks.length,
-      totalConsultasEjecutadas: resultados.filter((item) => !["OMITIDO", "BLOQUEADA", "APLAZADA"].includes(item.estado)).length,
+      totalConsultasEjecutadas: resultados.filter((item) => !["OMITIDO", "BLOQUEADA", "APLAZADA", "ESPERANDO_PUBLICACION"].includes(item.estado)).length,
       procesadas: resultados.filter((item) => item.estado === "PROCESADO").length,
       sinDatos: resultados.filter((item) => item.estado === "SIN_DATOS").length,
       errores: resultados.filter((item) => item.estado === "ERROR").length,
@@ -449,6 +476,8 @@ export class OmieDescargasService {
       active?: boolean;
       skipProcessed?: boolean;
       alwaysDownloadCodes?: string[];
+      pendingDeliveryCodes?: string[];
+      publicationRules?: Prisma.InputJsonValue;
       daysBack?: number;
       session1?: string;
       session2?: string;
@@ -460,6 +489,8 @@ export class OmieDescargasService {
     }
     if (typeof input.skipProcessed === "boolean") data.skipProcessed = input.skipProcessed;
     if (input.alwaysDownloadCodes !== undefined) data.alwaysDownloadCodes = [...new Set(input.alwaysDownloadCodes)];
+    if (input.pendingDeliveryCodes !== undefined) data.pendingDeliveryCodes = [...new Set(input.pendingDeliveryCodes)];
+    if (input.publicationRules !== undefined) data.publicationRules = parsePublicationRules(input.publicationRules);
     if (input.daysBack !== undefined) {
       data.daysBack = normalizeDaysBack(input.daysBack);
     }
@@ -476,6 +507,8 @@ export class OmieDescargasService {
         active: data.active ?? false,
         skipProcessed: data.skipProcessed ?? true,
         alwaysDownloadCodes: data.alwaysDownloadCodes ?? DEFAULT_ALWAYS_DOWNLOAD_CODES,
+        pendingDeliveryCodes: data.pendingDeliveryCodes ?? [...DEFAULT_PENDING_DELIVERY_CODES],
+        publicationRules: data.publicationRules ?? DEFAULT_PUBLICATION_RULES,
         daysBack: data.daysBack ?? 3,
         session1: data.session1 ?? "06:00",
         session2: data.session2 ?? "12:00",
@@ -493,7 +526,8 @@ export class OmieDescargasService {
     scheduledDates?: string[],
     onStartItem?: (task: ReturnType<typeof buildDailyBulkTasks>[number], fecha: string) => Promise<void>,
     skipProcessed?: boolean,
-    alwaysDownloadCodes?: OmieControlCodigo[]
+    alwaysDownloadCodes?: OmieControlCodigo[],
+    pendingDeliveryCodes?: PendingDeliveryCode[]
   ): Promise<OmieAutomationRunResponse> {
     const normalizedSession = normalizeAutomationTime(session);
     const config = await this.getOrCreateAutomationConfig();
@@ -508,6 +542,8 @@ export class OmieDescargasService {
         force: true,
         skipProcessed: skipProcessed ?? config.skipProcessed ?? true,
         alwaysDownloadCodes: alwaysDownloadCodes ?? config.alwaysDownloadCodes as OmieControlCodigo[],
+        pendingDeliveryCodes: pendingDeliveryCodes ?? config.pendingDeliveryCodes as PendingDeliveryCode[],
+        automation: true,
         deferExcluded: config.active,
         onStartItem: (task) => onStartItem?.(task, fecha) ?? Promise.resolve(),
         onItem: async (item) => { completed += 1; await onItem?.(item, fecha, completed); }
@@ -551,6 +587,8 @@ export class OmieDescargasService {
         active: false,
         skipProcessed: true,
         alwaysDownloadCodes: DEFAULT_ALWAYS_DOWNLOAD_CODES,
+        pendingDeliveryCodes: [...DEFAULT_PENDING_DELIVERY_CODES],
+        publicationRules: DEFAULT_PUBLICATION_RULES,
         daysBack: 3,
         session1: "06:00",
         session2: "12:00",
@@ -605,6 +643,8 @@ function serializeAutomationConfig(config: {
   active: boolean;
   skipProcessed: boolean;
   alwaysDownloadCodes: string[];
+  pendingDeliveryCodes: string[];
+  publicationRules: Prisma.JsonValue;
   daysBack: number;
   session1: string | null;
   session2: string | null;
@@ -616,6 +656,8 @@ function serializeAutomationConfig(config: {
     active: config.active,
     skipProcessed: config.skipProcessed,
     alwaysDownloadCodes: config.alwaysDownloadCodes as OmieControlCodigo[],
+    pendingDeliveryCodes: config.pendingDeliveryCodes.filter(isPendingDeliveryCode),
+    publicationRules: parsePublicationRules(config.publicationRules),
     daysBack: config.daysBack,
     sessions: [
       normalizeAutomationTime(config.session1 ?? "06:00"),

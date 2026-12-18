@@ -978,7 +978,7 @@ export type OmieDailyBulkDownloadItem = {
   consulta: string;
   sesion: string | null;
   uOfertante: "STROC01" | "STRRE01" | null;
-  estado: "PROCESADO" | "SIN_DATOS" | "ERROR" | "OMITIDO" | "BLOQUEADA" | "APLAZADA";
+  estado: "PROCESADO" | "PENDIENTE" | "SIN_DATOS" | "ERROR" | "OMITIDO" | "BLOQUEADA" | "APLAZADA" | "ESPERANDO_PUBLICACION";
   registros: number;
   mensaje: string;
   downloadId: string | null;
@@ -1003,7 +1003,7 @@ export type OmieBatchJob = {
   id: string;
   environment: "TEST" | "PROD";
   kind: "DAY" | "AUTOMATION";
-  request: { fecha: string; force: boolean; skipProcessed?: boolean; alwaysDownloadCodes?: OmieDownloadCodigo[] } | { session: string; daysBack: number; dates: string[]; skipProcessed?: boolean; alwaysDownloadCodes?: OmieDownloadCodigo[] };
+  request: { fecha: string; force: boolean; skipProcessed?: boolean; alwaysDownloadCodes?: OmieDownloadCodigo[]; pendingDeliveryCodes?: Array<"4121" | "4125" | "5219"> } | { session: string; daysBack: number; dates: string[]; skipProcessed?: boolean; alwaysDownloadCodes?: OmieDownloadCodigo[]; pendingDeliveryCodes?: Array<"4121" | "4125" | "5219"> };
   status: "PENDING" | "RUNNING" | "COMPLETED" | "COMPLETED_WITH_ERRORS" | "INTERRUPTED";
   total: number;
   completed: number;
@@ -1018,10 +1018,14 @@ export type OmieBatchJob = {
 
 export type OmieBatchJobListItem = Omit<OmieBatchJob, "request" | "results" | "summary">;
 
+export type OmiePublicationRule = { code: OmieDownloadCodigo; session: string | null; dayOffset: number; time: string };
+
 export type OmieAutomationConfig = {
+  publicationRules: OmiePublicationRule[];
   active: boolean;
   skipProcessed: boolean;
   alwaysDownloadCodes: OmieDownloadCodigo[];
+  pendingDeliveryCodes: Array<"4121" | "4125" | "5219">;
   daysBack: number;
   sessions: [string, string, string];
   lastRunKey: string | null;
@@ -4307,9 +4311,9 @@ export async function getOmieDescargaDetalle(id: string): Promise<OmieDownloadDe
   return getJson(`/omie/descargas/control/${encodeURIComponent(id)}/detalle`);
 }
 
-export async function executeOmieDescarga(request: OmieDownloadExecuteRequest, force = false, skipProcessed = true, alwaysDownloadCodes?: OmieDownloadCodigo[]): Promise<OmieDownloadExecuteResponse> {
+export async function executeOmieDescarga(request: OmieDownloadExecuteRequest, force = false, skipProcessed = true, alwaysDownloadCodes?: OmieDownloadCodigo[], pendingDeliveryCodes?: Array<"4121" | "4125" | "5219">): Promise<OmieDownloadExecuteResponse> {
   return sendJson(
-    `/omie/descargas/ejecutar${force ? `?force=true&skipProcessed=${skipProcessed}${alwaysDownloadCodes ? `&alwaysDownloadCodes=${encodeURIComponent(alwaysDownloadCodes.join(","))}` : ""}` : ""}`,
+    `/omie/descargas/ejecutar${force ? `?force=true&skipProcessed=${skipProcessed}${alwaysDownloadCodes ? `&alwaysDownloadCodes=${encodeURIComponent(alwaysDownloadCodes.join(","))}` : ""}${pendingDeliveryCodes ? `&pendingDeliveryCodes=${encodeURIComponent(pendingDeliveryCodes.join(","))}` : ""}` : ""}`,
     "POST",
     force ? "Redescargando consulta OMIE" : "Descargando consulta OMIE",
     REQUEST_TIMEOUT_MS * 6,

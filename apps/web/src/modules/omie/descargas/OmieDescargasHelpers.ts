@@ -1,6 +1,6 @@
 import type { OmieDailyBulkDownloadResponse, OmieDownloadCodigo, OmieDownloadControlFilters, OmieDownloadControlRow } from "../../../api";
 
-export type OmieOperationalStatus = "PROCESADO" | "SIN_DATOS" | "ERROR" | "OMITIDO" | "PENDIENTE" | "BLOQUEADA" | "APLAZADA";
+export type OmieOperationalStatus = "PROCESADO" | "SIN_DATOS" | "ERROR" | "OMITIDO" | "PENDIENTE" | "BLOQUEADA" | "APLAZADA" | "ESPERANDO_PUBLICACION";
 
 export type OmieExpectedDailyDownload = {
   key: string;
@@ -106,7 +106,7 @@ export function calculateOmieDailyCoverage(
   const sinDatos = items.filter((item) => item.status === "SIN_DATOS");
   const errors = items.filter((item) => item.status === "ERROR");
   const omitted = items.filter((item) => item.status === "OMITIDO");
-  const missing = items.filter((item) => item.status === "PENDIENTE" || item.status === "BLOQUEADA" || item.status === "APLAZADA");
+  const missing = items.filter((item) => item.status === "PENDIENTE" || item.status === "BLOQUEADA" || item.status === "APLAZADA" || item.status === "ESPERANDO_PUBLICACION");
   const completed = processed.length + sinDatos.length + omitted.length;
 
   return {
